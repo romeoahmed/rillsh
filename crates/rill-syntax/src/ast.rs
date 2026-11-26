@@ -130,7 +130,7 @@ pub enum Pattern {
     Ignore,
     Bind(String),
     Literal(Literal),
-    List(Vec<Self>, Option<String>),
+    List(Vec<Self>, Rest),
     Record(Vec<(String, Self)>, Rest),
     Constructor(Vec<String>, Option<Box<Self>>),
 }
@@ -144,9 +144,7 @@ impl Pattern {
                 for item in items {
                     item.visit_bindings(visit);
                 }
-                if let Some(name) = rest
-                    && name != "_"
-                {
+                if let Rest::Bind(name) = rest {
                     visit(name);
                 }
             }
@@ -154,9 +152,7 @@ impl Pattern {
                 for (_, pattern) in fields {
                     pattern.visit_bindings(visit);
                 }
-                if let Rest::Bind(name) = rest
-                    && name != "_"
-                {
+                if let Rest::Bind(name) = rest {
                     visit(name);
                 }
             }
@@ -166,7 +162,7 @@ impl Pattern {
     }
 }
 
-/// Closed shape, ignored surplus fields, or a binding for the surplus record.
+/// Match an exact shape, ignore surplus items or fields, or bind the remainder.
 #[derive(Clone, Debug)]
 pub enum Rest {
     Exact,

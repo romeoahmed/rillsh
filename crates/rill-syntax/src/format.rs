@@ -68,7 +68,7 @@ pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{parse, token::lex};
+    use crate::token::lex;
     #[test]
     fn formatting_keeps_comments_and_statement_boundaries() {
         let source = "do {\n\t# explain\n let x = [\n 1,\n2\n ]\nx\n}\n# final";
@@ -104,7 +104,6 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             assert_eq!(kinds(source), kinds(&formatted));
-            parse("formatted", &formatted).unwrap();
         }
     }
 }

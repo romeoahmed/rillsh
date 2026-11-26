@@ -129,7 +129,13 @@ fn pattern<'a>() -> P<'a, Pattern> {
     recursive(|pattern| {
         let rest = token(Kind::Rest)
             .ignore_then(name.clone().or_not())
-            .map(|name| name.map_or(Rest::Ignore, Rest::Bind));
+            .map(|name| {
+                name.filter(|name| name != "_")
+                    .map_or(Rest::Ignore, Rest::Bind)
+            })
+            .padded_by(nl())
+            .or_not()
+            .map(|rest| rest.unwrap_or(Rest::Exact));
         let fields = key
             .clone()
             .then(token(Kind::Colon).ignore_then(pattern.clone()).or_not())
@@ -144,26 +150,18 @@ fn pattern<'a>() -> P<'a, Pattern> {
             .separated_by(token(Kind::Comma))
             .allow_trailing()
             .collect::<Vec<_>>()
-            .then(rest.clone().padded_by(nl()).or_not())
+            .then(rest.clone())
             .delimited_by(token(Kind::OpenBrace).then(nl()), token(Kind::CloseBrace))
-            .map(|(fields, rest)| Pattern::Record(fields, rest.unwrap_or(Rest::Exact)));
+            .map(|(fields, rest)| Pattern::Record(fields, rest));
         let list = pattern
             .clone()
             .padded_by(nl())
             .separated_by(token(Kind::Comma))
             .allow_trailing()
             .collect::<Vec<_>>()
-            .then(rest.clone().padded_by(nl()).or_not())
+            .then(rest)
             .delimited_by(token(Kind::OpenList).then(nl()), token(Kind::CloseList))
-            .map(|(items, rest)| {
-                Pattern::List(
-                    items,
-                    rest.map(|r| match r {
-                        Rest::Bind(n) => n,
-                        _ => "_".into(),
-                    }),
-                )
-            });
+            .map(|(items, rest)| Pattern::List(items, rest));
         let constructor =
             path.clone()
                 .then(record.clone().or_not())

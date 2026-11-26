@@ -153,7 +153,7 @@ impl Budget {
                 Pattern::List(items, rest) => {
                     self.charge(items.capacity().saturating_mul(size_of::<Pattern>()))?;
                     pending.extend(items);
-                    if let Some(name) = rest {
+                    if let Rest::Bind(name) = rest {
                         self.charge(name.capacity())?;
                     }
                 }

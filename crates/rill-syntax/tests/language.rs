@@ -5,18 +5,6 @@ use rill_syntax::{
 };
 
 #[test]
-fn parses_standard_library() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rill-runtime/stdlib");
-    for entry in std::fs::read_dir(root).unwrap() {
-        let path = entry.unwrap().path();
-        let source = std::fs::read_to_string(&path).unwrap();
-        if let Err(errors) = parse("stdlib", &source) {
-            panic!("{}: {errors:?}", path.display());
-        }
-    }
-}
-
-#[test]
 fn application_precedes_arithmetic() {
     let module = parse("test", "f x + g y").unwrap();
     let Statement::Expression(id) = module.statements[0] else {

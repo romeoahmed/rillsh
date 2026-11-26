@@ -86,9 +86,7 @@ fn pattern_names<'a>(pattern: &'a Pattern, names: &mut Vec<&'a str>) -> Result<(
             for item in items {
                 pattern_names(item, names)?;
             }
-            if let Some(name) = rest
-                && name != "_"
-            {
+            if let Rest::Bind(name) = rest {
                 names.push(name);
             }
         }
@@ -97,9 +95,7 @@ fn pattern_names<'a>(pattern: &'a Pattern, names: &mut Vec<&'a str>) -> Result<(
             for (_, value) in fields {
                 pattern_names(value, names)?;
             }
-            if let Rest::Bind(name) = rest
-                && name != "_"
-            {
+            if let Rest::Bind(name) = rest {
                 names.push(name);
             }
         }

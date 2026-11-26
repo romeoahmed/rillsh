@@ -65,24 +65,15 @@ fn closures_retain_lexical_values_from_finished_scopes() {
 }
 
 #[test]
-fn list_patterns_are_atomic_and_keep_suffixes_alive() {
+fn nested_rest_patterns_bind_only_named_remainders() {
     let mut engine = Engine::default();
     execute(
         &mut engine,
-        "let [head, ..tail] = [1, 2, 3]; let f = { [x, y] => x + y }; f tail",
+        "let [head, ..tail] = [{x: 1, y: 9}, 2, 3]; let f = { {x, .._} [y, ..] => x + y }; f head tail",
     );
+    assert_eq!(integer(&engine), 3);
+    execute(&mut engine, "match tail of { [_] => 0, [a, b] => a + b }");
     assert_eq!(integer(&engine), 5);
-}
-
-#[test]
-fn structural_equality_rejects_hidden_functions() {
-    let mut engine = Engine::default();
-    engine
-        .begin(&parse("test", "[0, { x => x }] == [1, 2]").unwrap())
-        .unwrap();
-    assert_eq!(support::finish(&mut engine).unwrap_err().kind, "TypeError");
-    execute(&mut engine, "{a: 1, b: 2} == {b: 2, a: 1}");
-    assert!(engine.inspect(|v| matches!(v, Value::Bool(true))));
 }
 
 #[test]

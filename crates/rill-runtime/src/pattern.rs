@@ -44,7 +44,7 @@ fn matches<'pattern, 'gc>(
         }
         (Pattern::List(items, rest), Value::List(values)) => {
             if values.as_slice().len() < items.len()
-                || (rest.is_none() && values.as_slice().len() != items.len())
+                || (matches!(rest, Rest::Exact) && values.as_slice().len() != items.len())
             {
                 return Ok(false);
             }
@@ -53,9 +53,7 @@ fn matches<'pattern, 'gc>(
                     return Ok(false);
                 }
             }
-            if let Some(name) = rest
-                && name != "_"
-            {
+            if let Rest::Bind(name) = rest {
                 bindings.push((
                     name,
                     Value::List(values.suffix(items.len()).expect("length checked above")),
@@ -75,10 +73,8 @@ fn matches<'pattern, 'gc>(
                     return Ok(false);
                 }
             }
-            if let Rest::Bind(name) = rest
-                && name != "_"
-            {
-                bindings.push((name, record_rest(mc, &fields, patterns)));
+            if let Rest::Bind(name) = rest {
+                bindings.push((name, record_rest(mc, fields, patterns)));
             }
             true
         }
@@ -126,9 +122,12 @@ fn matches<'pattern, 'gc>(
 /// Reuse the record's key index, then copy unmatched fields in insertion order.
 fn record_rest<'gc>(
     mc: &Mutation<'gc>,
-    fields: &crate::value::Record<'gc>,
+    fields: Gc<'gc, crate::value::Record<'gc>>,
     patterns: &[(String, Pattern)],
 ) -> Value<'gc> {
+    if patterns.is_empty() {
+        return Value::Record(fields);
+    }
     let mut matched = vec![false; fields.len()];
     for (key, _) in patterns {
         matched[fields.get_index_of(key).expect("matched record field")] = true;
