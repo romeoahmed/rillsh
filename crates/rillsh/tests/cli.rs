@@ -116,10 +116,20 @@ fn external_commands_do_not_inherit_unrelated_descriptors() -> io::Result<()> {
     Ok(())
 }
 #[test]
-fn capture_limit_failure_is_catchable_after_cleanup() {
+fn capture_limits_count_stdout_and_stderr_together() {
     success(
-        r#"let outcome = attempt { () => process.capture_with {max_bytes: 1} (plan { ^printf ab }) }; print (match outcome of { Result.Err {error} => error.kind, Result.Ok {value: _} => "unexpected" })"#,
-        b"LimitExceeded\n",
+        r#"
+        let both = plan { ^sh -c "printf ab; printf cd >&2" }
+        fn capture_at limit = process.capture_with {max_bytes: limit} both
+        let exact = capture_at 4
+        write_bytes exact.stdout
+        write_bytes exact.stderr
+        match attempt { () => capture_at 3 } of {
+          Result.Err {error} => print (error.kind + " " + error.message),
+          _ => ()
+        }
+        "#,
+        b"abcdLimitExceeded capture observed 4 bytes across stdout and stderr (limit 3)\n",
     );
 }
 #[test]

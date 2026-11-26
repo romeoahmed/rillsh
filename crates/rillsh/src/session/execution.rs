@@ -39,16 +39,16 @@ impl Capture {
                 self.source.take();
                 break;
             }
-            if retained
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                    used.checked_add(chunk.len())
-                        .filter(|total| *total <= limit)
-                })
-                .is_err()
-            {
+            if let Err(used) = retained.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(chunk.len())
+                    .filter(|total| *total <= limit)
+            }) {
+                let observed = used as u128 + chunk.len() as u128;
                 return Err(io::Error::new(
                     io::ErrorKind::FileTooLarge,
-                    "capture exceeds the byte limit",
+                    format!(
+                        "capture observed {observed} bytes across stdout and stderr (limit {limit})"
+                    ),
                 ));
             }
             self.bytes.extend(chunk);
