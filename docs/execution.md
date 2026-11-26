@@ -213,7 +213,8 @@ actual exit code 127 must not be confused with failure to execute.
 SIGPIPE is expected only when its downstream path completed successfully without an
 intervening stage failure, or when the supervisor recorded a successful explicit cutoff
 such as `take`. This is a status policy, not proof of why the process received SIGPIPE.
-It applies only to a connected downstream pipe; redirection can remove that connection.
+It applies only to a connected downstream pipe. A stage with `2>&1 > file` can still
+write to the pipe through stderr. With `> file 2>&1`, both descriptors write to the file.
 Supervisor-sent termination signals used solely for cutoff cleanup may also be marked
 expected, retaining their provenance. An unrelated nonzero exit or signal remains a
 failure. Raw process pipelines do not automatically kill CPU-bound upstream programs

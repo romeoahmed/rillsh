@@ -222,6 +222,14 @@ fn script_imports_resolve_from_the_script_directory() -> io::Result<()> {
 }
 
 #[test]
+fn stderr_can_keep_a_pipeline_connected_after_stdout_redirection() {
+    success(
+        r#"^sh -c "exec yes >&2" 2>&1 > /dev/null | ^head -n 1"#,
+        b"y\n",
+    );
+}
+
+#[test]
 fn process_streams_check_status_after_eof_and_close_on_cutoff() {
     success(
         r#"stream (plan { ^printf "%s\n" "3" "1" "2" }) |> lines |> map parse_int |> sort_by identity |> to_json |> write_bytes"#,

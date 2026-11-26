@@ -6,6 +6,15 @@ pub struct Plan {
     pub stages: Vec<Stage>,
 }
 
+impl Plan {
+    /// Include stderr when it inherited the pipe through an earlier `2>&1`.
+    /// For the last stage, the caller supplies the downstream reader.
+    pub(crate) fn output_connected(&self, index: usize) -> bool {
+        let (stdout, stderr) = self.stages[index].output_connections();
+        (stdout || stderr) && self.stages.get(index + 1).is_none_or(Stage::uses_input)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Stage {
     /// The executable is `argv[0]`; every argument has already passed NUL validation.
@@ -28,15 +37,26 @@ impl Stage {
     /// Whether stdout still writes to the endpoint supplied at launch.
     #[must_use]
     pub fn uses_output(&self) -> bool {
-        !self.redirects.iter().any(|r| {
-            matches!(
-                r,
+        self.output_connections().0
+    }
+
+    fn output_connections(&self) -> (bool, bool) {
+        let (mut stdout, mut stderr) = (true, false);
+        for redirect in &self.redirects {
+            match redirect {
+                Redirect::Read(_) => {}
                 Redirect::Write {
                     stream: Output::Stdout,
                     ..
-                }
-            )
-        })
+                } => stdout = false,
+                Redirect::Write {
+                    stream: Output::Stderr,
+                    ..
+                } => stderr = false,
+                Redirect::ErrorToOutput => stderr = stdout,
+            }
+        }
+        (stdout, stderr)
     }
 }
 

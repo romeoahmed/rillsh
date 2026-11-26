@@ -25,11 +25,11 @@ pub fn classify_cutoff(
     };
     for (index, (stage, termination)) in plan.stages.iter().zip(terminations).enumerate().rev() {
         let accepted = matches!(termination, Termination::Exited(code) if u8::try_from(*code).is_ok_and(|code| stage.accepted_codes.contains(&code)));
-        let connected = index + 1 < plan.stages.len()
-            && stage.uses_output()
-            && plan.stages[index + 1].uses_input();
         policy.cutoff[index] = policy.failure.is_none()
-            && (expected(index) || (connected && is_sigpipe(*termination)));
+            && (expected(index)
+                || (is_sigpipe(*termination)
+                    && index + 1 < plan.stages.len()
+                    && plan.output_connected(index)));
         if !accepted && !policy.cutoff[index] && policy.failure.is_none() {
             policy.failure = Some(index);
         }

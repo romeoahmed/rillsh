@@ -1,10 +1,51 @@
 //! Status policy must not turn a real downstream failure into successful cutoff.
 use rill_system::{
     job::Termination,
-    plan::{Plan, Stage},
+    plan::{Output, Plan, Redirect, Stage},
     report,
 };
 use rustix::process::Signal;
+
+#[test]
+fn sigpipe_requires_a_writer_and_reader_after_ordered_redirections() {
+    let write = |stream| Redirect::Write {
+        stream,
+        path: "out".into(),
+        append: false,
+    };
+    let dup = Redirect::ErrorToOutput;
+    let out = write(Output::Stdout);
+    let err = write(Output::Stderr);
+    for (redirects, input, connected) in [
+        (vec![dup.clone(), out.clone()], vec![], true),
+        (vec![out.clone(), dup.clone()], vec![], false),
+        (vec![dup.clone(), out.clone(), err], vec![], false),
+        (vec![dup.clone(), out.clone(), dup.clone()], vec![], false),
+        (vec![dup, out], vec![Redirect::Read("in".into())], false),
+    ] {
+        let plan = Plan {
+            stages: vec![
+                Stage {
+                    redirects,
+                    ..Stage::default()
+                },
+                Stage {
+                    redirects: input,
+                    ..Stage::default()
+                },
+            ],
+        };
+        let policy = report::classify(
+            &plan,
+            &[
+                Termination::Signaled(Signal::PIPE.as_raw()),
+                Termination::Exited(0),
+            ],
+        );
+        assert_eq!(policy.cutoff[0], connected);
+        assert_eq!(policy.failure, (!connected).then_some(0));
+    }
+}
 
 #[test]
 fn cleanup_provenance_and_connected_pipe_policy_preserve_failure_order() {
