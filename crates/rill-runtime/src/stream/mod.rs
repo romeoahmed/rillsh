@@ -132,14 +132,11 @@ pub fn apply<'gc>(
     argument: Value<'gc>,
     owner: u64,
 ) -> Result<Outcome<'gc>, Error> {
-    let request = native::items(argument)?;
-    let [Value::String(name), args @ ..] = request.as_slice() else {
-        return Err(Error::type_error("invalid stream request"));
-    };
+    let (name, args) = native::request(argument, "invalid stream request")?;
     if let Some(request) = host(name, args)? {
         return Ok(Outcome::Host(request));
     }
-    let source = match (name.as_str(), args) {
+    let source = match (name, args) {
         ("produce", [protocol]) => {
             return Ok(Outcome::Producer(producer::Protocol::new(*protocol)?));
         }
@@ -190,7 +187,7 @@ pub fn apply<'gc>(
         ("map" | "filter", [callback, stream]) => {
             callable(*callback)?;
             let input = consume(mc, *stream, owner)?;
-            if name.as_str() == "map" {
+            if name == "map" {
                 Source::Map {
                     input,
                     transform: *callback,
@@ -203,7 +200,7 @@ pub fn apply<'gc>(
             }
         }
         ("lines" | "split_nul", [options, stream]) => {
-            let buffer = lines::Lines::new(*options, name.as_str() == "split_nul")?;
+            let buffer = lines::Lines::new(*options, name == "split_nul")?;
             let input = consume(mc, *stream, owner)?;
             Source::Lines {
                 input,
@@ -214,7 +211,7 @@ pub fn apply<'gc>(
             let remaining = usize::try_from(*count)
                 .map_err(|_| Error::type_error("count must be nonnegative"))?;
             let input = consume(mc, *stream, owner)?;
-            if name.as_str() == "take" {
+            if name == "take" {
                 Source::Take { input, remaining }
             } else {
                 Source::Drop { input, remaining }

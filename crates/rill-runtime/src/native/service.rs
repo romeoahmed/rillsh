@@ -40,12 +40,8 @@ pub fn host(name: &str, value: Value<'_>) -> Result<Request, Error> {
         ))),
     }
 }
-pub fn process(value: Value<'_>) -> Result<Option<Request>, Error> {
-    let values = super::items(value)?;
-    let [Value::String(name), args @ ..] = values.as_slice() else {
-        return Err(Error::type_error("invalid process request"));
-    };
-    Ok(match (name.as_str(), args) {
+pub fn process(name: &str, args: &[Value<'_>]) -> Result<Option<Request>, Error> {
+    Ok(match (name, args) {
         ("with_cwd", [path, Value::Plan(plan)]) => Some(Request::WithCwd {
             path: super::native_path(*path)?.to_path_buf(),
             plan: plan.0.clone(),
@@ -60,12 +56,8 @@ pub fn process(value: Value<'_>) -> Result<Option<Request>, Error> {
         _ => None,
     })
 }
-pub fn data(value: Value<'_>) -> Result<Option<Request>, Error> {
-    let values = super::items(value)?;
-    let [Value::String(name), args @ ..] = values.as_slice() else {
-        return Err(Error::type_error("invalid data request"));
-    };
-    Ok(match (name.as_str(), args) {
+pub fn data(name: &str, args: &[Value<'_>]) -> Result<Option<Request>, Error> {
+    Ok(match (name, args) {
         ("glob", [pattern]) => Some(Request::Glob(native_string(*pattern)?)),
         ("capture", [options, Value::Plan(plan)]) => Some(Request::Run {
             plan: plan.0.clone(),

@@ -36,46 +36,40 @@ enum Kind {
     Unique,
 }
 impl<'gc> Work<'gc> {
-    pub fn new(argument: Value<'gc>) -> Result<Option<Self>, Error> {
-        let args = super::items(argument)?;
-        let (kind, input, other) = match args.as_slice() {
-            [Value::String(name), args @ ..] => match (name.as_str(), args) {
-                ("group" | "count_by" | "unique", [input @ Value::List(_)]) => (
-                    match name.as_str() {
-                        "group" => Kind::Group,
-                        "count_by" => Kind::Count,
-                        _ => Kind::Unique,
-                    },
-                    *input,
-                    None,
+    pub fn new(name: &str, args: &[Value<'gc>]) -> Result<Option<Self>, Error> {
+        let (kind, input, other) = match (name, args) {
+            ("group" | "count_by" | "unique", [input @ Value::List(_)]) => (
+                match name {
+                    "group" => Kind::Group,
+                    "count_by" => Kind::Count,
+                    _ => Kind::Unique,
+                },
+                *input,
+                None,
+            ),
+            ("reverse", [input @ Value::List(_)]) => (Kind::Reverse, *input, None),
+            ("concat", [a @ Value::List(_), b @ Value::List(_)]) => (Kind::Concat, *a, Some(*b)),
+            ("take", [Value::Int(count), input @ Value::List(_)]) => (
+                Kind::Take(
+                    usize::try_from(*count)
+                        .map_err(|_| Error::type_error("count must be nonnegative"))?,
                 ),
-                ("reverse", [input @ Value::List(_)]) => (Kind::Reverse, *input, None),
-                ("concat", [a @ Value::List(_), b @ Value::List(_)]) => {
-                    (Kind::Concat, *a, Some(*b))
+                *input,
+                None,
+            ),
+            ("unroll", [input]) => (Kind::Unroll, *input, None),
+            ("record", [input @ Value::List(_)]) => (Kind::Record, *input, None),
+            ("entries", [input @ Value::Record(_)]) => (Kind::Entries, *input, None),
+            ("scalars", [input @ Value::String(_)]) => (Kind::Scalars, *input, None),
+            ("join", [separator @ Value::String(_), input @ Value::List(_)]) => {
+                (Kind::Join, *input, Some(*separator))
+            }
+            ("split", [separator @ Value::String(text), input @ Value::String(_)]) => {
+                if text.is_empty() {
+                    return Err(Error::type_error("split delimiter must not be empty"));
                 }
-                ("take", [Value::Int(count), input @ Value::List(_)]) => (
-                    Kind::Take(
-                        usize::try_from(*count)
-                            .map_err(|_| Error::type_error("count must be nonnegative"))?,
-                    ),
-                    *input,
-                    None,
-                ),
-                ("unroll", [input]) => (Kind::Unroll, *input, None),
-                ("record", [input @ Value::List(_)]) => (Kind::Record, *input, None),
-                ("entries", [input @ Value::Record(_)]) => (Kind::Entries, *input, None),
-                ("scalars", [input @ Value::String(_)]) => (Kind::Scalars, *input, None),
-                ("join", [separator @ Value::String(_), input @ Value::List(_)]) => {
-                    (Kind::Join, *input, Some(*separator))
-                }
-                ("split", [separator @ Value::String(text), input @ Value::String(_)]) => {
-                    if text.is_empty() {
-                        return Err(Error::type_error("split delimiter must not be empty"));
-                    }
-                    (Kind::Split, *input, Some(*separator))
-                }
-                _ => return Ok(None),
-            },
+                (Kind::Split, *input, Some(*separator))
+            }
             _ => return Ok(None),
         };
         Ok(Some(Self {

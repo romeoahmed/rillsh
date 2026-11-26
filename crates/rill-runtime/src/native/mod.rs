@@ -9,12 +9,22 @@ pub mod service;
 pub mod sort;
 mod text;
 pub mod work;
-use crate::value::Value;
+use crate::{Error, value::Value};
 use gc_arena::Collect;
 pub use pure::{apply, items};
 use std::collections::HashMap;
 pub use text::display_path;
 pub use text::native_path;
+
+pub fn request<'gc>(
+    value: Value<'gc>,
+    invalid: &'static str,
+) -> Result<(&'gc str, &'gc [Value<'gc>]), Error> {
+    let [Value::String(name), args @ ..] = items(value)?.as_slice() else {
+        return Err(Error::type_error(invalid));
+    };
+    Ok((gc_arena::Gc::as_ref(*name).as_str(), args))
+}
 
 /// Unary VM entry points. Higher arities are expressed by library closures.
 #[derive(Clone, Copy, Collect)]

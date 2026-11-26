@@ -8,14 +8,12 @@ use crate::{
 use gc_arena::Mutation;
 use num_traits::ToPrimitive;
 
-pub fn apply<'gc>(mc: &Mutation<'gc>, argument: Value<'gc>) -> Result<Value<'gc>, Error> {
-    let request = items(argument)?;
-    let [Value::String(name), arguments @ ..] = request.as_slice() else {
-        return Err(Error::type_error(
-            "primitive request requires an operation name",
-        ));
-    };
-    match (name.as_str(), arguments) {
+pub fn apply<'gc>(
+    mc: &Mutation<'gc>,
+    name: &str,
+    arguments: &[Value<'gc>],
+) -> Result<Value<'gc>, Error> {
+    match (name, arguments) {
         ("div", [Value::Int(a), Value::Int(b)]) => a
             .checked_div(*b)
             .map(Value::Int)

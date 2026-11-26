@@ -70,8 +70,8 @@ impl<'gc> List<'gc> {
         self.values
     }
     #[must_use]
-    pub fn as_slice(&self) -> &[Value<'gc>] {
-        &self.values[self.start..]
+    pub fn as_slice(&self) -> &'gc [Value<'gc>] {
+        &Gc::as_ref(self.values)[self.start..]
     }
     #[must_use]
     pub fn suffix(self, count: usize) -> Option<Self> {

@@ -1112,24 +1112,28 @@ impl<'gc> Vm<'gc> {
     ) -> Result<(), Error> {
         let result = match intrinsic {
             Intrinsic::Pure => {
-                if let Some(work) = native::sort::Work::new(argument)? {
-                    self.frames.last_mut().expect("native frame").work =
-                        Some(Box::new(native::work::Work::Sort(work)));
+                let (name, args) =
+                    native::request(argument, "primitive request requires an operation name")?;
+                let work = match (name, args) {
+                    ("sort", [Value::List(input)]) => {
+                        Some(native::work::Work::Sort(native::sort::Work::new(*input)))
+                    }
+                    _ => native::collection::Work::new(name, args)?
+                        .map(native::work::Work::Collection),
+                };
+                if let Some(work) = work {
+                    self.frames.last_mut().expect("native frame").work = Some(Box::new(work));
                     return Ok(());
                 }
-                if let Some(work) = native::collection::Work::new(argument)? {
-                    self.frames.last_mut().expect("native frame").work =
-                        Some(Box::new(native::work::Work::Collection(work)));
-                    return Ok(());
-                }
-                native::apply(mc, argument)?
+                native::apply(mc, name, args)?
             }
             Intrinsic::Process => {
-                if let Some(request) = native::service::process(argument)? {
+                let (name, args) = native::request(argument, "invalid process request")?;
+                if let Some(request) = native::service::process(name, args)? {
                     self.suspend(request);
                     return Ok(());
                 }
-                native::plan::apply(mc, argument)?
+                native::plan::apply(mc, name, args)?
             }
             Intrinsic::Host(name) => {
                 if name == "check" {
@@ -1141,18 +1145,16 @@ impl<'gc> Vm<'gc> {
                 }
             }
             Intrinsic::Data => {
-                if let Some(request) = native::service::data(argument)? {
+                let (name, args) = native::request(argument, "invalid data request")?;
+                if let Some(request) = native::service::data(name, args)? {
                     self.suspend(request);
                     return Ok(());
                 }
-                let request = native::items(argument)?;
-                if let [Value::String(name), path] = request.as_slice()
-                    && name.as_str() == "display_path"
-                {
+                if let ("display_path", [path]) = (name, args) {
                     self.stack.push(native::display_path(mc, *path)?);
                     return Ok(());
                 }
-                let [Value::String(name), options, input] = request.as_slice() else {
+                let [options, input] = args else {
                     return Err(Error::type_error("invalid data primitive request"));
                 };
                 self.frames.last_mut().expect("native frame").work = Some(Box::new(

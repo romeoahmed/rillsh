@@ -88,21 +88,14 @@ enum Phase {
     Output,
 }
 impl<'gc> Work<'gc> {
-    pub fn new(argument: Value<'gc>) -> Result<Option<Self>, Error> {
-        let request = super::items(argument)?;
-        let [Value::String(name), Value::List(input)] = request.as_slice() else {
-            return Ok(None);
-        };
-        if name.as_str() != "sort" {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            input: *input,
+    pub const fn new(input: crate::value::List<'gc>) -> Self {
+        Self {
+            input,
             pairs: Vec::new(),
             scratch: Vec::new(),
             output: Vec::new(),
             phase: Phase::Build,
-        }))
+        }
     }
     pub fn advance(
         &mut self,

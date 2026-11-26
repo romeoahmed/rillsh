@@ -51,12 +51,12 @@ pub fn redirect(
         Syntax::ErrorToOutput => unreachable!("descriptor duplication handled first"),
     })
 }
-pub fn apply<'gc>(mc: &Mutation<'gc>, request: Value<'gc>) -> Result<Value<'gc>, Error> {
-    let request = super::items(request)?;
-    let [Value::String(name), args @ ..] = request.as_slice() else {
-        return Err(Error::type_error("invalid process primitive request"));
-    };
-    let plan = match (name.as_str(), args) {
+pub fn apply<'gc>(
+    mc: &Mutation<'gc>,
+    name: &str,
+    args: &[Value<'gc>],
+) -> Result<Value<'gc>, Error> {
+    let plan = match (name, args) {
         ("command", [program, Value::List(args)]) => {
             let mut stage = Stage::default();
             argument(&mut stage, *program, 0)?;

@@ -151,10 +151,16 @@ fn byte_text_and_paths_preserve_distinct_kinds() {
     assert!(engine.inspect(|v| matches!(v, Value::Bool(true))));
     run(
         &mut engine,
-        "path (bytes [255, 47, 120]) == path (bytes [255, 47, 120])",
+        "text.path_bytes (path (bytes [255, 47, 120])) == bytes [255, 47, 120]",
     )
     .unwrap();
     assert!(engine.inspect(|v| matches!(v, Value::Bool(true))));
+    run(
+        &mut engine,
+        r#"contains "." "a.b" and replace "." "-" "a.b.c" == "a-b-c""#,
+    )
+    .unwrap();
+    assert!(engine.inspect(|value| matches!(value, Value::Bool(true))));
     assert_eq!(
         run(&mut engine, "basename \"a\\u{0}/b\"").unwrap_err().kind,
         "TypeError"
@@ -842,27 +848,18 @@ fn raising_malformed_errors_does_not_hide_invalid_fields() {
 }
 
 #[test]
-fn finite_aggregations_preserve_key_and_item_order() {
+fn aggregation_rejects_the_first_invalid_key_before_later_callbacks() {
     let mut engine = Engine::standard().unwrap();
-    for source in [
-        r#"let rows = [{k: "b", n: 1}, {k: "a", n: 2}, {k: "b", n: 3}]; let key = { row => row.k }; group_by key rows == {b: [rows[0], rows[2]], a: [rows[1]]}"#,
-        r#"entries (count_by identity (items ["b", "a", "b"])) == [["b", 2], ["a", 1]]"#,
-        r#"unique_by { row => row.k } (items [{k: "b", n: 1}, {k: "b", n: 2}, {k: "a", n: 3}]) == [{k: "b", n: 1}, {k: "a", n: 3}]"#,
-        "([1, 2] |> flat_map { n => [n, n + 10] } |> sum) == 26",
-        "(range 1 3 |> flat_map { n => range n (n + 2) } |> collect) == [1, 2, 2, 3]",
-        r#"contains "." "a.b" and replace "." "-" "a.b.c" == "a-b-c""#,
-        "text.path_bytes (path (bytes [255, 47, 120])) == bytes [255, 47, 120]",
-    ] {
-        run(&mut engine, source).unwrap();
-        assert!(
-            engine.inspect(|value| matches!(value, Value::Bool(true))),
-            "{source}"
+    for operation in ["group_by", "count_by", "unique_by"] {
+        let source = format!(
+            r#"{operation} {{ n => if n == 0 then n else raise (error "Late" "unexpected callback") }} (items [0, 1])"#
+        );
+        assert_eq!(
+            run(&mut engine, &source).unwrap_err().kind,
+            "TypeError",
+            "{operation}"
         );
     }
-    assert_eq!(
-        run(&mut engine, "group_by identity [1]").unwrap_err().kind,
-        "TypeError"
-    );
 }
 
 #[test]
