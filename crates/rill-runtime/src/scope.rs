@@ -1,8 +1,10 @@
 //! Compiled lexical layouts share names; calls copy only their traced value slots.
 use crate::value::Value;
-use gc_arena::{Collect, Gc, Mutation};
+use gc_arena::Collect;
 use indexmap::IndexSet;
 use std::{collections::HashMap, rc::Rc};
+
+pub type Bindings<'gc> = Rc<HashMap<String, Value<'gc>>>;
 
 #[derive(Clone, Collect)]
 #[collect(no_drop)]
@@ -11,7 +13,7 @@ pub struct Scope<'gc> {
     pub layout: Rc<IndexSet<String>>,
     pub slots: Vec<Option<Value<'gc>>>,
     // Only entry/module scopes have a snapshot. Closures capture selected values.
-    snapshot: Option<Gc<'gc, HashMap<String, Value<'gc>>>>,
+    snapshot: Option<Bindings<'gc>>,
 }
 
 impl<'gc> Scope<'gc> {
@@ -22,13 +24,9 @@ impl<'gc> Scope<'gc> {
             snapshot: None,
         }
     }
-    pub fn with_snapshot(
-        mc: &Mutation<'gc>,
-        layout: &Rc<IndexSet<String>>,
-        snapshot: HashMap<String, Value<'gc>>,
-    ) -> Self {
+    pub fn with_snapshot(layout: &Rc<IndexSet<String>>, snapshot: Option<Bindings<'gc>>) -> Self {
         Self {
-            snapshot: Some(Gc::new(mc, snapshot)),
+            snapshot,
             ..Self::new(layout)
         }
     }
@@ -65,8 +63,13 @@ impl<'gc> Scope<'gc> {
             .chain(self.snapshot.iter().flat_map(|snapshot| snapshot.values()))
     }
     /// Publish only this entry's declarations; its lexical snapshot is not republished.
-    pub fn publish(self, bindings: &mut HashMap<String, Value<'gc>>) {
-        bindings.extend(
+    pub fn publish(self, bindings: &mut Option<Bindings<'gc>>) {
+        if self.slots.is_empty() {
+            return;
+        }
+        // Only parked entries still need the old bindings once this frame returns.
+        drop(self.snapshot);
+        Rc::make_mut(bindings.get_or_insert_with(Rc::default)).extend(
             self.layout
                 .iter()
                 .zip(self.slots)

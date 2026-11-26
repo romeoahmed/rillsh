@@ -95,6 +95,25 @@ fn evaluation(c: &mut Criterion) {
             finish(&mut session);
         });
     });
+    for count in [32, 4096] {
+        let declarations = (0..count)
+            .map(|index| format!("let binding_{index} = {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut session = Engine::default();
+        session
+            .begin(&parse("bindings", &declarations).unwrap())
+            .unwrap();
+        finish(&mut session);
+        let read = parse("read", "binding_0").unwrap();
+        c.bench_function(&format!("session/read-global/{count}"), |b| {
+            b.iter(|| {
+                session.begin(&read).unwrap();
+                finish(&mut session);
+                assert!(session.inspect(|v| matches!(v, Value::Int(0))));
+            });
+        });
+    }
     pipelines(c);
     json(c);
     constructors(c);

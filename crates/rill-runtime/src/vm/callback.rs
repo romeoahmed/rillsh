@@ -48,9 +48,8 @@ impl<'gc> Vm<'gc> {
                 frames: vec![frame],
                 stack: vec![function, argument],
                 modules: self.modules,
-                next_scope: std::rc::Rc::clone(&self.next_scope),
                 callback_depth: self.callback_depth + 1,
-                ..Self::default()
+                ..Self::with_scope_counter(std::rc::Rc::clone(&self.next_scope))
             }));
         }
         let closing = state.closing;

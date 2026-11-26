@@ -64,9 +64,10 @@ formatting error paths only on failure. Sorting uses the standard sorter for sho
 and checkpoints stable merges. Scalar primitives and retained-value accounting remain
 synchronous; instruction fuel does not bound hashing, allocation or wall time.
 
-Entry bindings publish transactionally; prior external effects are not rolled back.
-Parked VMs retain lexical snapshots. Publication merges new declarations into current
-globals without restoring stale bindings. Callback continuations share a traced module
+Entry bindings publish transactionally. External effects take place as the entry runs.
+Entries share a traced snapshot of the published bindings. Publication merges declarations
+into the current map and copies it only when a parked entry still holds that snapshot.
+Callback continuations share a traced module
 cache and scope-identity allocator; the active VM owns global publication and nominal
 name checks.
 

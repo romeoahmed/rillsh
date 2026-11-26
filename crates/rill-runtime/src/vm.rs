@@ -8,7 +8,7 @@ use crate::{
     modules::{Key, Request},
     native::{self, Intrinsic},
     operations, pattern,
-    scope::Scope,
+    scope::{Bindings, Scope},
     value::{Adt, Closure, Descriptor, Value},
 };
 use gc_arena::{Collect, Gc, Mutation, RefLock};
@@ -51,7 +51,7 @@ struct Attempt<'gc> {
 #[derive(Collect)]
 #[collect(no_drop)]
 pub struct Vm<'gc> {
-    pub globals: HashMap<String, Value<'gc>>,
+    pub globals: Option<Bindings<'gc>>,
     frames: Vec<Frame<'gc>>,
     stack: Vec<Value<'gc>>,
     pub result: Value<'gc>,
@@ -89,8 +89,14 @@ pub struct Vm<'gc> {
 
 impl Default for Vm<'_> {
     fn default() -> Self {
+        Self::with_scope_counter(Rc::default())
+    }
+}
+
+impl<'gc> Vm<'gc> {
+    fn with_scope_counter(next_scope: Rc<std::cell::Cell<u64>>) -> Self {
         Self {
-            globals: HashMap::new(),
+            globals: None,
             frames: Vec::new(),
             stack: Vec::new(),
             result: Value::Unit,
@@ -99,7 +105,7 @@ impl Default for Vm<'_> {
             resources: Vec::new(),
             resource_scopes: HashMap::new(),
             producers: Vec::new(),
-            next_scope: Rc::new(std::cell::Cell::new(0)),
+            next_scope,
             callback_depth: 0,
             callback_reply: None,
             callback_start: None,
@@ -118,12 +124,9 @@ impl Default for Vm<'_> {
             published_modules: Vec::new(),
         }
     }
-}
-
-impl<'gc> Vm<'gc> {
     /// Move session-wide identities without retaining stale namespaces in parked contexts.
     pub fn transfer_session(&mut self, target: &mut Self) {
-        target.globals = std::mem::take(&mut self.globals);
+        target.globals = self.globals.take();
         target.modules = self.modules.take();
         target.nominal_names = std::mem::take(&mut self.nominal_names);
         target.next_scope = Rc::clone(&self.next_scope);
@@ -139,10 +142,12 @@ impl<'gc> Vm<'gc> {
         let Value::Record(exports) = self.modules()[&Key::Bundled("std:prelude")] else {
             unreachable!("module namespace")
         };
-        self.globals = exports
-            .iter()
-            .map(|(name, value)| (name.clone(), *value))
-            .collect();
+        self.globals = Some(Rc::new(
+            exports
+                .iter()
+                .map(|(name, value)| (name.clone(), *value))
+                .collect(),
+        ));
     }
     pub const fn active(&self) -> bool {
         !self.frames.is_empty()
@@ -153,11 +158,7 @@ impl<'gc> Vm<'gc> {
             .get_or_insert_with(|| Gc::new(mc, RefLock::new(HashMap::new())));
         self.frames.push(Frame {
             constants: code.cache(mc),
-            scopes: vec![Scope::with_snapshot(
-                mc,
-                &code.layouts[0],
-                self.globals.clone(),
-            )],
+            scopes: vec![Scope::with_snapshot(&code.layouts[0], self.globals.clone())],
             code,
             ip: 0,
             stack_base: 0,
@@ -232,27 +233,27 @@ impl<'gc> Vm<'gc> {
         Ok(false)
     }
     pub fn begin_module(&mut self, mc: &Mutation<'gc>, key: Key, name: String, code: Rc<Code>) {
+        let bindings = if matches!(key, Key::Bundled(_)) {
+            native::bindings()
+        } else {
+            self.modules()
+                .get(&Key::Bundled("std:prelude"))
+                .map_or_else(HashMap::new, |namespace| {
+                    let Value::Record(fields) = namespace else {
+                        unreachable!("module namespace")
+                    };
+                    fields
+                        .iter()
+                        .map(|(name, value)| (name.clone(), *value))
+                        .collect()
+                })
+        };
         self.frames.push(Frame {
             constants: code.cache(mc),
             ip: 0,
             scopes: vec![Scope::with_snapshot(
-                mc,
                 &code.layouts[0],
-                if matches!(key, Key::Bundled(_)) {
-                    native::bindings()
-                } else {
-                    self.modules()
-                        .get(&Key::Bundled("std:prelude"))
-                        .map_or_else(HashMap::new, |namespace| {
-                            let Value::Record(fields) = namespace else {
-                                unreachable!("module namespace")
-                            };
-                            fields
-                                .iter()
-                                .map(|(name, value)| (name.clone(), *value))
-                                .collect()
-                        })
-                },
+                Some(Rc::new(bindings)),
             )],
             code,
             stack_base: self.stack.len(),

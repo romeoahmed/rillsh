@@ -443,8 +443,13 @@ impl Engine {
     /// Field traversal inspects materialized records and nominal values, never callbacks.
     #[must_use]
     pub fn complete(&self, query: &rill_syntax::completion::Query) -> Vec<(String, String)> {
-        self.arena
-            .mutate(|_, state| completion::members(&state.current.globals, query))
+        self.arena.mutate(|_, state| {
+            state
+                .current
+                .globals
+                .as_deref()
+                .map_or_else(Vec::new, |globals| completion::members(globals, query))
+        })
     }
     /// Inspect a completed value without allowing arena references to escape.
     pub fn inspect<T>(&self, inspect: impl for<'gc> FnOnce(Value<'gc>) -> T) -> T {
