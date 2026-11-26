@@ -13,6 +13,10 @@ pub struct Input {
     notifications: Notifications,
     pub status: u8,
 }
+#[expect(
+    clippy::future_not_send,
+    reason = "Session futures borrow the traced VM on the current-thread coordinator"
+)]
 impl Input {
     pub fn take_module(&mut self, source: &str) -> Option<rill_syntax::ast::Module> {
         self.editor
@@ -24,10 +28,6 @@ impl Input {
             editor.restore(source);
         }
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The session and traced VM stay on the coordinator thread"
-    )]
     pub async fn read(&mut self, session: &mut Session, color: Color) -> io::Result<Signal> {
         // Reedline paints stderr and resets the stdout cursor on drop. Its supported API
         // cannot redirect those endpoints, so redirected sessions use the controlling tty.
@@ -53,7 +53,6 @@ impl Input {
         let (sender, mut requests) = tokio::sync::mpsc::channel(1);
         editor.complete_with(sender);
         let control = editor.control();
-        let notifications = editor.notifications();
         let mut input = tokio::task::spawn_blocking(move || {
             let signal = editor.read();
             (editor, signal)
@@ -78,7 +77,7 @@ impl Input {
             }
             tokio::select! {
                 result = &mut input => break result,
-                event = session.input_event(&notifications) => {
+                event = session.input_event(&self.notifications) => {
                     control.interrupt(matches!(event, InputEvent::Interrupt));
                     break input.await;
                 }
@@ -112,10 +111,6 @@ impl Input {
         }
         result.1
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The editor shares the coordinator's session"
-    )]
     async fn host_command(
         &mut self,
         command: &str,
@@ -150,11 +145,11 @@ impl Input {
 struct Plain {
     pending: VecDeque<u8>,
 }
+#[expect(
+    clippy::future_not_send,
+    reason = "Session futures borrow the traced VM on the current-thread coordinator"
+)]
 impl Plain {
-    #[expect(
-        clippy::future_not_send,
-        reason = "Canonical input shares the session's coordinator"
-    )]
     async fn read(
         &mut self,
         session: &mut Session,
@@ -169,17 +164,12 @@ impl Plain {
         }
         result
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "Canonical input shares the session's coordinator"
-    )]
     async fn read_entry(
         &mut self,
         session: &mut Session,
         notifications: &Notifications,
         reader: &mut rill_system::terminal::Reader,
     ) -> io::Result<Signal> {
-        const ENTRY_LIMIT: usize = 1024 * 1024;
         let mut source = Vec::new();
         let mut oversized = false;
         session.terminal().write(b"rill> ")?;
@@ -218,7 +208,7 @@ impl Plain {
                 self.pending.extend(chunk);
             }
             while let Some(byte) = self.pending.pop_front() {
-                if source.len() < ENTRY_LIMIT {
+                if source.len() < rill_editor::ENTRY_LIMIT {
                     source.push(byte);
                 } else {
                     oversized = true;

@@ -165,6 +165,10 @@ impl Entry {
     }
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "Session futures borrow the traced VM on the current-thread coordinator"
+)]
 impl super::Session {
     pub(super) fn job_snapshots(&mut self) -> Result<Vec<JobSnapshot>, Error> {
         let mut jobs = self.jobs.snapshots()?;
@@ -182,10 +186,6 @@ impl super::Session {
         Ok(jobs)
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "The GC coordinator and its job table belong to the current-thread runtime"
-    )]
     pub(super) async fn control(
         &mut self,
         id: i64,
@@ -296,10 +296,6 @@ impl super::Session {
             Ok(())
         }
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The GC coordinator owns session shutdown on the current-thread runtime"
-    )]
     pub async fn shutdown(&mut self, script: bool) -> Result<(), Error> {
         let unacknowledged = script && self.exit.is_none() && self.jobs.unacknowledged();
         let evaluations = self.shutdown_evaluations().await;

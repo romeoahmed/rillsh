@@ -48,19 +48,15 @@ impl Writers {
         Error::combine(errors.iter().map(Error::from_io))
     }
 }
+#[expect(
+    clippy::future_not_send,
+    reason = "Session futures borrow the traced VM on the current-thread coordinator"
+)]
 impl Session {
-    #[expect(
-        clippy::future_not_send,
-        reason = "Presentation belongs to the current-thread evaluation"
-    )]
     pub(super) async fn display(&mut self, mut text: String) -> Result<Response, Error> {
         text.push('\n');
         self.output(text.into_bytes().into(), true).await
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The current-thread coordinator owns the evaluation and its output helpers"
-    )]
     pub(super) async fn output(
         &mut self,
         bytes: bytes::Bytes,
@@ -73,10 +69,6 @@ impl Session {
         slot.as_mut().expect("prepared writer").begin(bytes)?;
         self.continue_output(stderr).await
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "Output suspension retains a traced evaluation on the current-thread coordinator"
-    )]
     pub(super) async fn continue_output(&mut self, stderr: bool) -> Result<Response, Error> {
         let writer = self.writers.0[usize::from(stderr)]
             .as_mut()

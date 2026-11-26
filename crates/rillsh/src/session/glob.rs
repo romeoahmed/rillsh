@@ -19,21 +19,17 @@ use std::{
 // Bound materialized IPC output independently of libc's private traversal storage.
 const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
+#[expect(
+    clippy::future_not_send,
+    reason = "Session futures borrow the traced VM on the current-thread coordinator"
+)]
 impl Session {
-    #[expect(
-        clippy::future_not_send,
-        reason = "The coordinator retains the glob helper until its response is complete"
-    )]
     pub(super) async fn glob(&mut self, pattern: CString) -> Result<Response, Error> {
         let run = self.prepare_glob(pattern).await?;
         let response = self.continue_run(run).await?;
         self.glob_response(response)
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "The VM coordinator runs on the current-thread runtime"
-    )]
     pub(super) async fn prepare_glob(
         &mut self,
         pattern: CString,

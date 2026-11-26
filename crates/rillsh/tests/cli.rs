@@ -301,11 +301,7 @@ fn background_handles_retain_reports_and_use_explicit_acknowledgment() {
         b"true\nProcessError\n1\n",
     );
     success(
-        "let worker = start (plan { ^sleep 30 }); cancel worker; cancel worker",
-        b"",
-    );
-    success(
-        r#"let worker = start (plan { ^sleep 30 }); cancel worker; print (match attempt { () => check (wait worker) } of { Result.Err {error} => error.kind, _ => "unexpected" })"#,
+        r#"let worker = start (plan { ^sleep 30 }); cancel worker; cancel worker; print (match attempt { () => check (wait worker) } of { Result.Err {error} => error.kind, _ => "unexpected" })"#,
         b"ProcessError\n",
     );
     let output = evaluate("start (plan { ^sleep 30 }); ()");

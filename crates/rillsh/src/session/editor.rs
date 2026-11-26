@@ -7,11 +7,11 @@ use rill_system::{
 };
 use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
+#[expect(
+    clippy::future_not_send,
+    reason = "Session futures borrow the traced VM on the current-thread coordinator"
+)]
 impl Session {
-    #[expect(
-        clippy::future_not_send,
-        reason = "The session and terminal remain on the coordinator thread"
-    )]
     pub async fn edit_buffer(&mut self, source: &str) -> Result<String, Error> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("input.rill");
@@ -60,16 +60,12 @@ impl Session {
             // Editors may replace the file atomically; reopen its name after successful exit.
             rill_system::source::Directory::open(directory.path())?
                 .source(std::path::Path::new("input.rill"))?
-                .read(1024 * 1024)
+                .read(rill_editor::ENTRY_LIMIT)
         })
         .await
         .map_err(|error| Error::new("IOError", error.to_string()))?
         .map_err(Error::from)
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The modal editor borrows the session's terminal and signals"
-    )]
     async fn edit_job(&mut self, job: &mut Job) -> Result<(), Error> {
         let group = job
             .group()

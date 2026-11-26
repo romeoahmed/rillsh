@@ -144,11 +144,11 @@ impl Running {
         self.job.resume()
     }
 }
+#[expect(
+    clippy::future_not_send,
+    reason = "Session futures borrow the traced VM on the current-thread coordinator"
+)]
 impl Session {
-    #[expect(
-        clippy::future_not_send,
-        reason = "The coordinator owns each foreground run"
-    )]
     pub(super) async fn run(
         &mut self,
         plan: Plan,
@@ -159,10 +159,6 @@ impl Session {
         self.continue_run(run).await
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "The GC coordinator owns foreground execution"
-    )]
     pub(super) async fn prepare_run(
         &mut self,
         plan: Plan,
@@ -204,10 +200,6 @@ impl Session {
             modes: None,
         })
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The GC coordinator owns foreground execution"
-    )]
     pub(super) async fn continue_run(&mut self, mut run: Running) -> Result<Response, Error> {
         let capture = matches!(run.mode, RunMode::Capture);
         let execution = run.advance(self.terminal.as_ref());

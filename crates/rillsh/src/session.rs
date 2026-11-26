@@ -45,6 +45,10 @@ pub enum InputEvent {
     Interrupt,
     Suspend,
 }
+#[expect(
+    clippy::future_not_send,
+    reason = "Session futures borrow the traced VM on the current-thread coordinator"
+)]
 impl Session {
     pub fn prompt_context(&mut self, status: u8) -> String {
         let directory = self
@@ -134,10 +138,6 @@ impl Session {
         self.terminal = Some(rill_system::terminal::Terminal::open()?);
         Ok(())
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The traced VM and its coordinator run exclusively on the current-thread runtime"
-    )]
     pub async fn input_event(&mut self, notifications: &rill_editor::Notifications) -> InputEvent {
         loop {
             // A prompt transition may cancel the previous wait while the printer is full.
@@ -154,10 +154,6 @@ impl Session {
             }
         }
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The traced VM and its coordinator run exclusively on the current-thread runtime"
-    )]
     pub async fn evaluate(
         &mut self,
         module: &rill_syntax::ast::Module,
@@ -182,10 +178,6 @@ impl Session {
         }
         self.finish_resources(result).await
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The traced VM is driven only on the current-thread runtime"
-    )]
     async fn drive(
         &mut self,
         module: &rill_syntax::ast::Module,
@@ -207,10 +199,6 @@ impl Session {
         }
         self.drive_current().await
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The coordinator owns all traced continuations"
-    )]
     async fn drive_current(&mut self) -> Result<(), Error> {
         let mut stopping = false;
         loop {
@@ -301,10 +289,6 @@ impl Session {
         }
         self.engine.interrupt()
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The traced VM and its coordinator run exclusively on the current-thread runtime"
-    )]
     async fn service(&mut self, request: Request) -> Result<Response, Error> {
         match request {
             Request::Defer(request) => self.defer(*request).await,
@@ -384,14 +368,10 @@ impl Session {
             }
             Request::Args => Ok(Response::Arguments(self.arguments.clone())),
             Request::Exit { code, force } => {
-                if !force && (self.jobs.live()? || !self.suspended.is_empty()) {
-                    return Err(Error::new(
-                        "JobsActive",
-                        "jobs are still running or stopped; finish them or use exit_force",
-                    ));
-                }
                 if force {
                     self.jobs.shutdown().await?;
+                } else {
+                    self.can_exit()?;
                 }
                 self.exit = Some(code);
                 Ok(Response::Unit)

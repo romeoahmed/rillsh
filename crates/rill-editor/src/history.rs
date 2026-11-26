@@ -1,4 +1,5 @@
 //! Reedline owns persistence and navigation; this adapter rejects lossy history entries.
+use crate::ENTRY_LIMIT;
 use reedline::{
     FileBackedHistory, History, HistoryItem, HistoryItemId, HistorySessionId, SearchQuery,
 };
@@ -8,7 +9,6 @@ use std::{
     path::Path,
 };
 
-pub const ENTRY_LIMIT: usize = 1024 * 1024;
 const ENTRIES: usize = 10_000;
 
 pub fn storable(source: &str) -> bool {
@@ -36,7 +36,7 @@ pub fn open(path: &Path) -> io::Result<SafeHistory> {
         .map_err(io::Error::other)
 }
 
-pub struct SafeHistory(pub FileBackedHistory);
+pub struct SafeHistory(FileBackedHistory);
 impl Default for SafeHistory {
     fn default() -> Self {
         Self(FileBackedHistory::new(ENTRIES).expect("finite history capacity"))
@@ -92,12 +92,16 @@ mod tests {
         history
             .save(HistoryItem::from_command_line(source))
             .unwrap();
-        history
-            .save(HistoryItem::from_command_line("\"<\\n>\""))
-            .unwrap();
-        history
-            .save(HistoryItem::from_command_line("print 42\r"))
-            .unwrap();
+        for rejected in [
+            "\"<\\n>\"".into(),
+            "print 42\r".into(),
+            "x".repeat(ENTRY_LIMIT + 1),
+        ] {
+            let item = history
+                .save(HistoryItem::from_command_line(rejected))
+                .unwrap();
+            assert!(item.id.is_none());
+        }
         history.sync().unwrap();
         drop(history);
         let history = open(&path).unwrap();
@@ -117,25 +121,5 @@ mod tests {
             fs::metadata(directory.path()).unwrap().permissions().mode() & 0o777,
             0o700
         );
-    }
-
-    #[test]
-    fn native_history_never_receives_entries_its_format_would_change() {
-        let mut history = SafeHistory::default();
-        for source in ["print \"<\\n>\"".into(), "x".repeat(ENTRY_LIMIT + 1)] {
-            let item = history
-                .save(HistoryItem::from_command_line(source))
-                .unwrap();
-            assert!(item.id.is_none());
-        }
-        let source = "do {\n  42\n}";
-        let saved = history
-            .save(HistoryItem::from_command_line(source))
-            .unwrap();
-        assert_eq!(
-            history.load(saved.id.unwrap()).unwrap().command_line,
-            source
-        );
-        assert_eq!(history.count_all().unwrap(), 1);
     }
 }

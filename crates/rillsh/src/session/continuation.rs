@@ -37,6 +37,10 @@ impl Suspended {
         }
     }
 }
+#[expect(
+    clippy::future_not_send,
+    reason = "Session futures borrow the traced VM on the current-thread coordinator"
+)]
 impl Session {
     pub(super) fn retained_caller(&self, id: i64) -> bool {
         self.active_evaluations.contains(&id)
@@ -53,10 +57,6 @@ impl Session {
                 .values()
                 .any(|entry| entry.sources.stdin_leased())
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The coordinator owns suspended source reads"
-    )]
     pub(super) async fn read_sources(
         &mut self,
         keys: Vec<SourceId>,
@@ -156,10 +156,6 @@ impl Session {
         self.resumers = entry.resumers;
         Ok(())
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "A stop barrier precedes returning control to the editor"
-    )]
     pub(super) async fn park(&mut self) -> Result<(), Error> {
         self.suspend_requested = false;
         if let Err(mut error) = self.freeze_active().await {
@@ -181,10 +177,6 @@ impl Session {
             .write(format!("\r\n[job {id}] stopped\r\n").as_bytes())
             .map_err(Error::from)
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "Freeze and observe every attached group before terminal handoff"
-    )]
     async fn freeze_active(&mut self) -> Result<(), Error> {
         self.sources.suspend().await?;
         self.writers.suspend().await?;
@@ -216,10 +208,6 @@ impl Session {
         self.terminal().restore()?;
         Ok(())
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "Only one language continuation runs on the coordinator"
-    )]
     pub(super) async fn control_evaluation(
         &mut self,
         id: i64,
@@ -253,14 +241,10 @@ impl Session {
         let result = self.run_retained(cancel).await;
         self.active_evaluations.pop();
         self.active_evaluations.pop();
-        if self.suspended.contains_key(&id) {
+        if let Some(stopped) = self.suspended.get_mut(&id) {
             // A second stop retains the fg caller too. Resumption must continue its
             // expression exactly once, not turn the stop into a catchable error.
-            self.suspended
-                .get_mut(&id)
-                .expect("stopped callee")
-                .resumers
-                .insert(0, caller);
+            stopped.resumers.insert(0, caller);
             return Ok(());
         }
         let saved = self
@@ -284,10 +268,6 @@ impl Session {
         };
         self.engine.return_to(caller, result)
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "Resume and cancellation keep explicit resources on the coordinator"
-    )]
     async fn run_retained(&mut self, cancel: bool) -> Result<(), Error> {
         let mut setup = Ok(());
         let mut failures = Vec::new();
@@ -324,10 +304,6 @@ impl Session {
             self.engine.consume_result();
         }
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "Owned foreground jobs must be reaped before discarding a continuation"
-    )]
     async fn cancel_pending(&mut self) -> Result<(), Error> {
         match self.pending.take() {
             Some(Pending::Output { stderr }) => {
@@ -362,10 +338,6 @@ impl Session {
         }
         Ok(())
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "Each foreground segment owns its cleanup"
-    )]
     async fn run_segment(&mut self, cancel: bool) -> Result<(), Error> {
         let mut cleanup_error = None;
         let setup = if cancel {
@@ -411,10 +383,6 @@ impl Session {
             (result, None) => result,
         }
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "All resources are joined before returning to a caller"
-    )]
     pub(super) async fn finish_resources(
         &mut self,
         result: Result<(), Error>,
@@ -441,10 +409,6 @@ impl Session {
             .flatten(),
         )
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "Shutdown runs each retained release continuation to completion"
-    )]
     pub(super) async fn shutdown_evaluations(&mut self) -> Result<(), Error> {
         let mut errors = Vec::new();
         while let Some(id) = self

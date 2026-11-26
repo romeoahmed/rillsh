@@ -41,11 +41,11 @@ impl Launching {
         self.job.resume()
     }
 }
+#[expect(
+    clippy::future_not_send,
+    reason = "Session futures borrow the traced VM on the current-thread coordinator"
+)]
 impl Session {
-    #[expect(
-        clippy::future_not_send,
-        reason = "The coordinator retains each launch until its barrier completes"
-    )]
     pub(super) async fn launch(&mut self, plan: Plan, mode: LaunchMode) -> Result<Response, Error> {
         let launch = self.prepare_launch(plan, mode).await?;
         self.continue_launch(launch).await
@@ -65,10 +65,6 @@ impl Session {
         })
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "Launch ownership belongs to the coordinator"
-    )]
     pub(super) async fn prepare_launch(
         &mut self,
         plan: Plan,
@@ -100,10 +96,6 @@ impl Session {
         }
         Ok(launch)
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "A stopped launch remains owned until resumed or cancelled"
-    )]
     pub(super) async fn continue_launch(
         &mut self,
         mut launch: Launching,

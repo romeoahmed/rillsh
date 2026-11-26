@@ -74,6 +74,13 @@ enum Product {
     File(std::os::fd::OwnedFd, bool),
 }
 impl Operation {
+    fn needs_terminal(&self) -> bool {
+        match self {
+            Self::Run(run) => !run.captures(),
+            Self::Control { foreground, .. } => *foreground,
+            _ => false,
+        }
+    }
     async fn ready(
         &mut self,
         terminal: Option<&rill_system::terminal::Terminal>,
@@ -121,6 +128,30 @@ impl Operation {
         .map_err(SourceError::from)
     }
 }
+fn poll_control(
+    entry: &mut super::jobs::Entry,
+    foreground: bool,
+    started: &mut bool,
+    terminal: Option<&rill_system::terminal::Terminal>,
+) -> std::task::Poll<io::Result<()>> {
+    use rill_system::job::State;
+    use std::task::Poll;
+    let mut state = entry.job.poll()?;
+    if foreground && !*started && state != State::Finished {
+        entry.foreground_native(terminal)?;
+        *started = true;
+        state = entry.job.poll()?;
+    }
+    match state {
+        State::Running => Poll::Pending,
+        State::Stopped if foreground => Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "foreground job stopped",
+        ))),
+        _ => Poll::Ready(Ok(())),
+    }
+}
+
 impl Operations {
     pub fn foreground_job(&self) -> Option<i64> {
         self.entries.values().find_map(|operation| {
@@ -153,6 +184,14 @@ impl Operations {
             future::{Future, poll_fn},
             task::Poll,
         };
+        enum Wait<'a, F> {
+            Job {
+                id: i64,
+                foreground: bool,
+                started: &'a mut bool,
+            },
+            Io(F),
+        }
         let positions: HashMap<_, _> = keys
             .iter()
             .enumerate()
@@ -160,79 +199,45 @@ impl Operations {
             .collect();
         let active = self.foreground.front().copied();
         let mut pending = Vec::new();
-        let mut controls = Vec::new();
         for (key, operation) in &mut self.entries {
-            let foreground = terminal.is_some()
-                && matches!(operation, Operation::Run(run) if !run.captures())
-                || terminal.is_some()
-                    && matches!(
-                        operation,
-                        Operation::Control {
-                            foreground: true,
-                            ..
-                        }
-                    );
-            if foreground && active != Some(*key) {
+            if terminal.is_some() && operation.needs_terminal() && active != Some(*key) {
                 continue;
             }
             let index = positions.get(key).copied();
             if index.is_none() && active != Some(*key) {
                 continue;
             }
-            if let Operation::Control {
-                id,
-                foreground,
-                started,
-            } = operation
-            {
-                controls.push((index, *key, *id, *foreground, started));
-            } else {
-                pending.push((index, *key, Box::pin(operation.ready(terminal))));
-            }
+            let wait = match operation {
+                Operation::Control {
+                    id,
+                    foreground,
+                    started,
+                } => Wait::Job {
+                    id: *id,
+                    foreground: *foreground,
+                    started,
+                },
+                operation => Wait::Io(Box::pin(operation.ready(terminal))),
+            };
+            pending.push((index, *key, wait));
         }
-        // Preserve the caller's polling order across both native jobs and owned futures.
-        let mut order: Vec<_> = pending
-            .iter()
-            .enumerate()
-            .map(|(slot, (index, ..))| (*index, false, slot))
-            .chain(
-                controls
-                    .iter()
-                    .enumerate()
-                    .map(|(slot, (index, ..))| (*index, true, slot)),
-            )
-            .collect();
-        order.sort_unstable_by_key(|(index, ..)| *index);
+        // An active foreground operation may need to finish before a requested one can start.
+        pending.sort_unstable_by_key(|(index, ..)| *index);
         poll_fn(|cx| {
-            for &(_, control, slot) in &order {
-                if !control {
-                    let (index, key, operation) = &mut pending[slot];
-                    if let Poll::Ready(result) = operation.as_mut().poll(cx) {
-                        return Poll::Ready((*index, *key, result));
+            for (index, key, wait) in &mut pending {
+                let result = match wait {
+                    Wait::Io(operation) => operation.as_mut().poll(cx),
+                    Wait::Job {
+                        id,
+                        foreground,
+                        started,
+                    } => {
+                        let entry = jobs.entries.get_mut(id).expect("retained controlled job");
+                        poll_control(entry, *foreground, started, terminal)
                     }
-                    continue;
-                }
-                let (index, key, id, foreground, started) = &mut controls[slot];
-                let entry = jobs.entries.get_mut(id).expect("retained controlled job");
-                let result = (|| {
-                    let mut state = entry.job.poll()?;
-                    if *foreground && !**started && state != rill_system::job::State::Finished {
-                        entry.foreground_native(terminal)?;
-                        **started = true;
-                        state = entry.job.poll()?;
-                    }
-                    match state {
-                        rill_system::job::State::Running => Ok(false),
-                        rill_system::job::State::Stopped if *foreground => Err(io::Error::new(
-                            io::ErrorKind::WouldBlock,
-                            "foreground job stopped",
-                        )),
-                        _ => Ok(true),
-                    }
-                })();
-                match result {
-                    Ok(false) => {}
-                    result => return Poll::Ready((*index, *key, result.map(|_| ()))),
+                };
+                if let Poll::Ready(result) = result {
+                    return Poll::Ready((*index, *key, result));
                 }
             }
             Poll::Pending
@@ -353,11 +358,11 @@ impl Operations {
         Ok(())
     }
 }
+#[expect(
+    clippy::future_not_send,
+    reason = "Session futures borrow the traced VM on the current-thread coordinator"
+)]
 impl Session {
-    #[expect(
-        clippy::future_not_send,
-        reason = "Only the current-thread coordinator can publish completed resources into the evaluation"
-    )]
     pub(super) async fn complete_operation(
         &mut self,
         key: SourceId,
@@ -475,10 +480,6 @@ impl Session {
             .insert(key, Operation::Settled(result));
     }
 
-    #[expect(
-        clippy::future_not_send,
-        reason = "The coordinator lends an idle output helper to one callback"
-    )]
     async fn defer_write(&mut self, bytes: bytes::Bytes, stderr: bool) -> Result<Response, Error> {
         let mut writer = match self.writers.take(stderr) {
             Some(writer) => writer,
@@ -504,10 +505,6 @@ impl Session {
         );
         Ok(Response::Deferred(key))
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "The coordinator starts callback operations without transferring traced state"
-    )]
     pub(super) async fn defer(&mut self, request: Request) -> Result<Response, Error> {
         let request = match request {
             Request::Display(mut text) => {
@@ -582,25 +579,12 @@ impl Session {
             _ => return Err(Error::new("RuntimeError", "unsupported deferred operation")),
         };
         let key = self.sources.external();
-        if self.terminal.is_some()
-            && (matches!(&operation, Operation::Run(run) if !run.captures())
-                || matches!(
-                    &operation,
-                    Operation::Control {
-                        foreground: true,
-                        ..
-                    }
-                ))
-        {
+        if self.terminal.is_some() && operation.needs_terminal() {
             self.operations.foreground.push_back(key);
         }
         self.operations.entries.insert(key, operation);
         Ok(Response::Deferred(key))
     }
-    #[expect(
-        clippy::future_not_send,
-        reason = "Operation cleanup completes before the coordinator resumes language cleanup"
-    )]
     pub(super) async fn close_sources(&mut self, keys: Vec<SourceId>) -> Result<Response, Error> {
         let operations = self
             .operations

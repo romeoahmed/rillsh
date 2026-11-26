@@ -1,5 +1,5 @@
 //! Resource selection observes caller order, EOF and stale identities without fd assumptions.
-use rill_system::resources::{DirectorySource, Item, Sources};
+use rill_system::resources::{DirectorySource, Item, SourceError, Sources};
 use std::time::Duration;
 
 #[tokio::test(flavor = "current_thread")]
@@ -54,12 +54,23 @@ async fn selection_preserves_source_identity_and_closes_each_exhausted_input() {
 #[tokio::test(flavor = "current_thread")]
 async fn invalid_selection_does_not_consume_live_resources() {
     let mut sources = Sources::default();
-    let live = sources.external();
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("data"), b"untouched").unwrap();
+    let cwd = rill_system::source::Directory::open(directory.path())
+        .unwrap()
+        .into_fd();
+    let live = sources.file(cwd, "data".into(), None).await.unwrap();
     let stale = sources.external();
     sources.close(stale).await.unwrap();
     for keys in [vec![], vec![live, live], vec![live, stale], vec![stale]] {
-        assert!(sources.next_ready(&keys, false).await.is_err());
-        assert!(sources.next_ready(&[live], false).await.unwrap().is_none());
+        assert!(matches!(
+            sources.next_ready(&keys, false).await,
+            Err(SourceError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput
+        ));
     }
+    assert!(
+        matches!(sources.next(live).await.unwrap(), Some(Item::Bytes(bytes)) if bytes == b"untouched")
+    );
+    assert!(sources.next(live).await.unwrap().is_none());
     sources.close_all().await.unwrap();
 }

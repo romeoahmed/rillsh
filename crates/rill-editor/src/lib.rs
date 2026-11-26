@@ -20,6 +20,9 @@ use std::{
     },
 };
 
+/// Maximum UTF-8 source bytes in one interactive entry.
+pub const ENTRY_LIMIT: usize = 1024 * 1024;
+
 pub struct Editor {
     line: Option<Reedline>,
     control: Control,
@@ -122,11 +125,6 @@ impl Editor {
             .take()
             .map(|line| line.with_completer(Box::new(completion::Completion::new(sender))));
     }
-    /// Send notifications through Reedline's repaint-aware, bounded channel.
-    #[must_use]
-    pub fn notifications(&self) -> Notifications {
-        self.notifications.clone()
-    }
     /// Read one complete entry; Reedline finishes the display line for Ctrl+C and Ctrl+D.
     ///
     /// # Errors
@@ -151,12 +149,10 @@ impl Editor {
             result => result,
         };
         let result = match result {
-            Ok(Signal::Success(source)) if source.len() > history::ENTRY_LIMIT => {
-                Err(io::Error::new(
-                    io::ErrorKind::FileTooLarge,
-                    "entry exceeds the 1 MiB source limit",
-                ))
-            }
+            Ok(Signal::Success(source)) if source.len() > ENTRY_LIMIT => Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "entry exceeds the 1 MiB source limit",
+            )),
             Ok(Signal::Success(source)) => {
                 if !history::storable(&source) {
                     let _ = self.notifications.try_print("rillsh: entry omitted from history because its text cannot round-trip through the history format".into());
@@ -236,7 +232,7 @@ impl Validator for Syntax {
     fn validate(&self, line: &str) -> ValidationResult {
         let mut cached = self.0.lock().expect("parser cache");
         *cached = None;
-        if line.len() > history::ENTRY_LIMIT {
+        if line.len() > ENTRY_LIMIT {
             return ValidationResult::Complete;
         }
         match rill_syntax::parse("<input>", line) {
@@ -256,7 +252,7 @@ impl Highlighter for Highlight {
     fn highlight(&self, line: &str, _: usize) -> StyledText {
         use rill_syntax::token::Kind;
         let mut output = StyledText::new();
-        if !self.0.enabled() || line.len() > history::ENTRY_LIMIT {
+        if !self.0.enabled() || line.len() > ENTRY_LIMIT {
             output.push((Style::new(), line.into()));
             return output;
         }
@@ -363,7 +359,7 @@ mod tests {
         for rejected in [
             "let value =".into(),
             "1 + )".into(),
-            " ".repeat(history::ENTRY_LIMIT + 1),
+            " ".repeat(ENTRY_LIMIT + 1),
         ] {
             syntax.validate("40 + 2");
             assert_eq!(syntax.0.lock().unwrap().as_ref().unwrap().source, "40 + 2");

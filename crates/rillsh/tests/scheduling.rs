@@ -1,25 +1,25 @@
 //! Real process waits complement deterministic VM readiness tests.
 use std::{
-    io::{self, Read, Seek},
+    io,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 #[test]
-fn merge_advances_a_peer_while_capture_waits_and_reaps_the_losing_job() -> io::Result<()> {
-    let directory = tempfile::tempdir()?;
+fn merge_advances_a_peer_and_reaps_the_losing_job() -> io::Result<()> {
     for operation in ["capture", "run"] {
-        let output = tempfile::tempfile()?;
-        let source = r#"do {
-  let blocked = items [()] |> map { () => capture plan { ^sh -c "touch started; sleep 30" } }
-  let ready = stream plan { ^sh -c "while test ! -e started; do sleep 0.01; done; printf ready" }
+        let directory = tempfile::tempdir()?;
+        let source = format!(
+            r#"do {{
+  let blocked = items [()] |> map {{ () => {operation} plan {{ ^sh -c "echo $$ > started; exec sleep 30" }} }}
+  let ready = stream plan {{ ^sh -c "while test ! -s started; do sleep 0.01; done; printf ready" }}
   merge [blocked, ready] |> take 1 |> each write_bytes
-}"#
-        .replace("capture job", &format!("{operation} job"));
+}}"#
+        );
         let mut child = Command::new(env!("CARGO_BIN_EXE_rillsh"))
             .args(["--color=never", "-c", &source])
             .current_dir(directory.path())
-            .stdout(Stdio::from(output.try_clone()?))
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -37,19 +37,20 @@ fn merge_advances_a_peer_while_capture_waits_and_reaps_the_losing_job() -> io::R
             rustix::process::kill_process(pid, rustix::process::Signal::INT)?;
         }
         let result = child.wait_with_output()?;
-        assert!(completed, "a pending capture prevented peer progress");
+        assert!(completed, "a pending {operation} prevented peer progress");
         assert!(
             result.status.success(),
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        assert!(directory.path().join("started").exists());
-        let mut output = output;
-        output.rewind()?;
-        let mut bytes = Vec::new();
-        output.read_to_end(&mut bytes)?;
-        assert_eq!(bytes, b"ready");
-        std::fs::remove_file(directory.path().join("started"))?;
+        assert_eq!(result.stdout, b"ready");
+        let pid = std::fs::read_to_string(directory.path().join("started"))?;
+        let pid = rustix::process::Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+        assert_eq!(
+            rustix::process::test_kill_process(pid),
+            Err(rustix::io::Errno::SRCH),
+            "{operation} child outlived its stream"
+        );
     }
     Ok(())
 }
