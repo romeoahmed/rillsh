@@ -113,12 +113,6 @@ impl Entry {
     pub(super) fn foreground(
         &mut self,
         terminal: Option<&rill_system::terminal::Terminal>,
-    ) -> Result<(), Error> {
-        self.foreground_native(terminal).map_err(Error::from)
-    }
-    pub(super) fn foreground_native(
-        &mut self,
-        terminal: Option<&rill_system::terminal::Terminal>,
     ) -> std::io::Result<()> {
         let result = (|| {
             if let Some(terminal) = terminal {
@@ -141,16 +135,8 @@ impl Entry {
         result
     }
 
-    pub fn response(&mut self, id: i64, mode: RunMode) -> Result<Response, Error> {
-        self.native_response(id, mode).map_err(Error::from)
-    }
-    pub(super) fn native_response(&mut self, id: i64, mode: RunMode) -> std::io::Result<Response> {
-        let terminations = self
-            .job
-            .terminations()
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| std::io::Error::other("job has not completed"))?;
+    pub(super) fn response(&mut self, id: i64, mode: RunMode) -> std::io::Result<Response> {
+        let terminations = self.job.completed_terminations()?;
         self.job.reap()?;
         self.acknowledged = true;
         Ok(Response::Run {
@@ -277,14 +263,16 @@ impl super::Session {
             entry.job.reap()?;
             return Err(Error::cancelled("foreground evaluation cancelled"));
         }
-        entry.response(
-            id,
-            if foreground {
-                RunMode::Checked
-            } else {
-                RunMode::Report
-            },
-        )
+        entry
+            .response(
+                id,
+                if foreground {
+                    RunMode::Checked
+                } else {
+                    RunMode::Report
+                },
+            )
+            .map_err(Error::from)
     }
     pub fn can_exit(&mut self) -> Result<(), Error> {
         if self.jobs.live()? || !self.suspended.is_empty() {

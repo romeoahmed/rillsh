@@ -1,9 +1,6 @@
 //! Native globbing runs in an owned process with the session's directory capability.
 use super::Session;
-use rill_runtime::{
-    Error,
-    host::{Response, RunMode},
-};
+use rill_runtime::{Error, host::Response};
 use rill_system::{
     job::Termination,
     plan::{Plan, Stage},
@@ -24,12 +21,6 @@ const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
     reason = "Session futures borrow the traced VM on the current-thread coordinator"
 )]
 impl Session {
-    pub(super) async fn glob(&mut self, pattern: CString) -> Result<Response, Error> {
-        let run = self.prepare_glob(pattern).await?;
-        let response = self.continue_run(run).await?;
-        self.glob_response(response)
-    }
-
     pub(super) async fn prepare_glob(
         &mut self,
         pattern: CString,
@@ -46,31 +37,17 @@ impl Session {
                 ..Stage::default()
             }],
         };
-        self.prepare_run(plan, RunMode::Capture, MAX_RESPONSE_BYTES)
+        self.prepare_run(plan, super::execution::RunOutput::Glob, MAX_RESPONSE_BYTES)
             .await
-    }
-    pub(super) fn glob_response(&mut self, response: Response) -> Result<Response, Error> {
-        if self.suspend_requested {
-            if let Some(super::continuation::Pending::Run(run)) = self.pending.take() {
-                self.pending = Some(super::continuation::Pending::Glob(run));
-            }
-            return Ok(Response::Unit);
-        }
-        self::response(response).map_err(Error::from)
     }
 }
 
-pub(super) fn response(value: Response) -> Result<Response, SourceError> {
-    let Response::Run {
-        stdout,
-        stderr,
-        terminations,
-        ..
-    } = value
-    else {
-        unreachable!("captured glob helper result")
-    };
-    let [termination] = terminations.as_slice() else {
+pub(super) fn response(
+    terminations: &[Termination],
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<Response, SourceError> {
+    let [termination] = terminations else {
         unreachable!("one glob helper has one termination status")
     };
     if *termination != Termination::Exited(0) {
@@ -81,7 +58,7 @@ pub(super) fn response(value: Response) -> Result<Response, SourceError> {
             }
         };
         let mut notes = Vec::new();
-        let detail = String::from_utf8_lossy(&stderr);
+        let detail = String::from_utf8_lossy(stderr);
         if !detail.trim_end().is_empty() {
             notes.push(detail.trim_end().into());
         }
@@ -90,7 +67,7 @@ pub(super) fn response(value: Response) -> Result<Response, SourceError> {
             notes,
         });
     }
-    let paths = decode(&stdout, MAX_RESPONSE_BYTES)?;
+    let paths = decode(stdout, MAX_RESPONSE_BYTES)?;
     Ok(Response::Paths(paths))
 }
 

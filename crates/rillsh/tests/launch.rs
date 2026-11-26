@@ -56,8 +56,8 @@ async fn gated_pipeline_preserves_output_and_exit_status() {
     assert_eq!(stderr, b"");
     assert_eq!(state.unwrap(), State::Finished);
     assert_eq!(
-        job.terminations(),
-        [Some(Termination::Exited(0)), Some(Termination::Exited(0))]
+        job.completed_terminations().unwrap(),
+        [Termination::Exited(0), Termination::Exited(0)]
     );
     job.reap().unwrap();
 }
@@ -85,7 +85,10 @@ async fn launch_failure_is_distinct_from_target_exit_127() {
     .unwrap();
     exited.commit().await.unwrap();
     assert_eq!(exited.wait().await.unwrap(), State::Finished);
-    assert_eq!(exited.terminations(), [Some(Termination::Exited(127))]);
+    assert_eq!(
+        exited.completed_terminations().unwrap(),
+        [Termination::Exited(127)]
+    );
     exited.reap().unwrap();
 }
 
@@ -102,10 +105,10 @@ async fn exec_target_receives_default_sigpipe_disposition() {
     job.commit().await.unwrap();
     assert_eq!(job.wait().await.unwrap(), State::Finished);
     assert_eq!(
-        job.terminations(),
-        [Some(Termination::Signaled(
+        job.completed_terminations().unwrap(),
+        [Termination::Signaled(
             rustix::process::Signal::PIPE.as_raw()
-        ))]
+        )]
     );
     job.reap().unwrap();
 }
@@ -134,7 +137,7 @@ async fn setup_failure_keeps_every_target_behind_the_launch_barrier() {
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     job.cancel().await.unwrap();
     assert!(!ran.exists());
-    assert!(job.terminations().iter().all(Option::is_some));
+    assert!(job.completed_terminations().is_ok());
     assert!(job.group().is_none());
 }
 
@@ -168,6 +171,9 @@ async fn glob_worker_keeps_directory_identity_across_rename_and_path_replacement
     assert_eq!(state.unwrap(), State::Finished);
     assert_eq!(stdout, b"kept\0");
     assert_eq!(stderr, b"");
-    assert_eq!(job.terminations(), [Some(Termination::Exited(0))]);
+    assert_eq!(
+        job.completed_terminations().unwrap(),
+        [Termination::Exited(0)]
+    );
     job.reap().unwrap();
 }

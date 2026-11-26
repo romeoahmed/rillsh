@@ -15,10 +15,21 @@ use std::{
 };
 use tokio::io::unix::AsyncFd;
 
+#[derive(Clone, Copy)]
+pub(super) enum RunOutput {
+    Command(RunMode),
+    Glob,
+}
+impl RunOutput {
+    pub const fn captures(self) -> bool {
+        matches!(self, Self::Command(RunMode::Capture) | Self::Glob)
+    }
+}
+
 pub(super) struct Running {
     id: i64,
     plan: Plan,
-    mode: RunMode,
+    pub output: RunOutput,
     pub job: Job,
     committed: bool,
     stdout: Capture,
@@ -58,7 +69,7 @@ impl Capture {
 }
 impl Running {
     pub fn reads_stdin(&self) -> bool {
-        !self.captures()
+        !self.output.captures()
             && self
                 .plan
                 .stages
@@ -66,20 +77,14 @@ impl Running {
                 .is_some_and(rill_system::plan::Stage::uses_input)
     }
 
-    pub const fn captures(&self) -> bool {
-        matches!(self.mode, RunMode::Capture)
-    }
-
-    pub fn response(self) -> io::Result<Response> {
-        let terminations = self
-            .job
-            .terminations()
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| io::Error::other("incomplete job result"))?;
+    pub fn response(self) -> Result<Response, rill_system::resources::SourceError> {
+        let terminations = self.job.completed_terminations()?;
+        let RunOutput::Command(mode) = self.output else {
+            return super::glob::response(&terminations, &self.stdout.bytes, &self.stderr.bytes);
+        };
         Ok(Response::Run {
             id: self.id,
-            mode: self.mode,
+            mode,
             plan: self.plan,
             terminations,
             stdout: self.stdout.bytes,
@@ -93,7 +98,7 @@ impl Running {
         terminal: Option<&rill_system::terminal::Terminal>,
     ) -> io::Result<()> {
         if !self.committed {
-            if !matches!(self.mode, RunMode::Capture)
+            if !self.output.captures()
                 && let Some(terminal) = terminal
             {
                 terminal.handoff(
@@ -125,13 +130,13 @@ impl Running {
     pub async fn suspend(&mut self, terminal: &rill_system::terminal::Terminal) -> io::Result<()> {
         self.job.signal(rustix::process::Signal::STOP)?;
         self.job.wait().await?;
-        if !matches!(self.mode, RunMode::Capture) {
+        if !self.output.captures() {
             self.modes = Some(terminal.modes()?);
         }
         Ok(())
     }
     pub fn resume(&mut self, terminal: &rill_system::terminal::Terminal) -> io::Result<()> {
-        if !matches!(self.mode, RunMode::Capture) {
+        if !self.output.captures() {
             terminal.handoff(
                 self.job
                     .group()
@@ -155,17 +160,19 @@ impl Session {
         mode: RunMode,
         max_bytes: usize,
     ) -> Result<Response, Error> {
-        let run = self.prepare_run(plan, mode, max_bytes).await?;
+        let run = self
+            .prepare_run(plan, RunOutput::Command(mode), max_bytes)
+            .await?;
         self.continue_run(run).await
     }
 
     pub(super) async fn prepare_run(
         &mut self,
         plan: Plan,
-        mode: RunMode,
+        output: RunOutput,
         max_bytes: usize,
     ) -> Result<Running, Error> {
-        let capture = matches!(mode, RunMode::Capture);
+        let capture = output.captures();
         self.check_input_lease(&plan, capture)?;
         let id = self.jobs.allocate()?;
         let mut job = Job::prepare(
@@ -190,7 +197,7 @@ impl Session {
         Ok(Running {
             id,
             plan,
-            mode,
+            output,
             job,
             stdout,
             stderr,
@@ -201,7 +208,7 @@ impl Session {
         })
     }
     pub(super) async fn continue_run(&mut self, mut run: Running) -> Result<Response, Error> {
-        let capture = matches!(run.mode, RunMode::Capture);
+        let capture = run.output.captures();
         let execution = run.advance(self.terminal.as_ref());
         let result = tokio::select! {
             result = execution => result,

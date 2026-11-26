@@ -704,6 +704,8 @@ fn glob_returns_literal_paths_without_interpreting_file_names() -> io::Result<()
 print (string (glob "*" == [{expected}]))
 print (string (glob "\\[x\\]" == [path "[x]"]))
 print (string (glob "missing*" == [] and glob "" == []))
+let selected = merge [items ["plain"] |> map glob] |> collect
+print (string (selected == [[path "plain"]]))
 "#
     );
     let output = Command::new(env!("CARGO_BIN_EXE_rillsh"))
@@ -715,7 +717,7 @@ print (string (glob "missing*" == [] and glob "" == []))
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"true\ntrue\ntrue\n");
+    assert_eq!(output.stdout, b"true\ntrue\ntrue\ntrue\n");
     assert_eq!(output.stderr, b"");
     Ok(())
 }

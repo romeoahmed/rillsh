@@ -557,9 +557,19 @@ impl Job {
             matches!(status, Some(Termination::Signaled(signal)) if *signal == Signal::INT.as_raw())
         })
     }
-    #[must_use]
-    pub fn terminations(&self) -> Vec<Option<Termination>> {
-        self.children.iter().map(|(_, status, _)| *status).collect()
+    /// Observed terminations in pipeline order. A live stage has no status yet.
+    pub fn terminations(&self) -> impl ExactSizeIterator<Item = Option<Termination>> + '_ {
+        self.children.iter().map(|(_, status, _)| *status)
+    }
+
+    /// Collect a complete set of stage results in pipeline order.
+    ///
+    /// # Errors
+    /// Returns an error if any stage has yet to terminate.
+    pub fn completed_terminations(&self) -> io::Result<Vec<Termination>> {
+        self.terminations()
+            .collect::<Option<_>>()
+            .ok_or_else(|| io::Error::other("incomplete job result"))
     }
 }
 impl Drop for Job {

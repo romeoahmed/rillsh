@@ -85,7 +85,7 @@ impl Session {
                 if job.interrupted() {
                     return Err(Error::cancelled("editing cancelled"));
                 }
-                return if job.terminations() == [Some(Termination::Exited(0))] {
+                return if job.terminations().eq([Some(Termination::Exited(0))]) {
                     Ok(())
                 } else {
                     Err(Error::new(

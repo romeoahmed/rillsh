@@ -208,10 +208,6 @@ impl Session {
                     continuation::Pending::Output { stderr } => self.continue_output(stderr).await,
                     continuation::Pending::Run(run) => self.continue_run(*run).await,
                     continuation::Pending::Launch(launch) => self.continue_launch(*launch).await,
-                    continuation::Pending::Glob(run) => {
-                        let response = self.continue_run(*run).await;
-                        response.and_then(|response| self.glob_response(response))
-                    }
                     continuation::Pending::Control { id, operation } => {
                         self.control(id, operation).await
                     }
@@ -297,7 +293,10 @@ impl Session {
                     .await
             }
             Request::ReadModule(file) => self.file_work(move || files::module(file)).await,
-            Request::Glob(pattern) => self.glob(pattern).await,
+            Request::Glob(pattern) => {
+                let run = self.prepare_glob(pattern).await?;
+                self.continue_run(run).await
+            }
             Request::Start(plan) => self.launch(plan, LaunchMode::Background).await,
             Request::Jobs => self.job_snapshots().map(Response::Jobs),
             Request::Control { id, operation } => self.control(id, operation).await,

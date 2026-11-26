@@ -1,6 +1,6 @@
 //! Process stdout is a source; terminal stderr uses an owned, cancellable output helper.
 use crate::{
-    job::{Job, State, read_chunk},
+    job::{Job, State, Termination, read_chunk},
     plan::Plan,
     report,
     resources::SourceError,
@@ -48,7 +48,7 @@ impl ProcessSource {
                     relay.finish().await?;
                 }
                 self.relay = None;
-                self.check()?;
+                self.check(|_, _| false)?;
                 return Ok(None);
             }
             tokio::select! {
@@ -88,26 +88,15 @@ impl ProcessSource {
         }
         self.job.resume()
     }
-    fn check(&self) -> Result<(), SourceError> {
-        let terminations = self
-            .job
-            .terminations()
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| io::Error::other("incomplete process result"))?;
-        if let Some(index) = report::classify(&self.plan, &terminations).failure {
-            return Err(SourceError::Process {
-                stage: index,
-                code: report::exit_code(terminations[index]),
-            });
-        }
-        Ok(())
-    }
     pub async fn close(mut self) -> Result<(), SourceError> {
         // Snapshot before closing pipes: new SIGPIPE can be caused by this cutoff,
         // but an already observed failure must keep its original meaning.
         let observation = self.job.poll().map_err(SourceError::from);
-        let observed = self.job.terminations();
+        let observed: Vec<_> = self
+            .job
+            .terminations()
+            .map(|status| status.is_some())
+            .collect();
         self.output.take();
         self.errors.take();
         let cleanup = self.job.cancel().await.map_err(SourceError::from);
@@ -116,10 +105,15 @@ impl ProcessSource {
         } else {
             Ok(())
         };
-        let result = cleanup
-            .as_ref()
-            .ok()
-            .and_then(|()| self.check_cutoff(&observed).err());
+        let result = cleanup.as_ref().ok().and_then(|()| {
+            self.check(|index, termination| {
+                !observed[index]
+                    && (self.job.cleanup_termination(index)
+                        || (crate::job::is_sigpipe(termination)
+                            && self.plan.output_connected(index)))
+            })
+            .err()
+        });
         SourceError::combine(
             [
                 observation.err(),
@@ -131,23 +125,13 @@ impl ProcessSource {
             .flatten(),
         )
     }
-    fn check_cutoff(
+    fn check(
         &self,
-        observed: &[Option<crate::job::Termination>],
+        expected_cutoff: impl Fn(usize, Termination) -> bool,
     ) -> Result<(), SourceError> {
-        let terminations = self
-            .job
-            .terminations()
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| io::Error::other("incomplete process result"))?;
+        let terminations = self.job.completed_terminations()?;
         let policy = report::classify_cutoff(&self.plan, &terminations, |index| {
-            if observed[index].is_some() {
-                return false;
-            }
-            self.job.cleanup_termination(index)
-                || (crate::job::is_sigpipe(terminations[index])
-                    && self.plan.output_connected(index))
+            expected_cutoff(index, terminations[index])
         });
         if let Some(index) = policy.failure {
             return Err(SourceError::Process {

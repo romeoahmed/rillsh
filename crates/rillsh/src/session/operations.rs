@@ -63,7 +63,6 @@ enum Operation {
         stderr: bool,
     },
     Run(Box<Running>),
-    Glob(Box<Running>),
     Launch(Box<super::launch::Launching>),
     File(tokio::task::JoinHandle<io::Result<Product>>),
     Ready(io::Result<Product>),
@@ -76,7 +75,7 @@ enum Product {
 impl Operation {
     fn needs_terminal(&self) -> bool {
         match self {
-            Self::Run(run) => !run.captures(),
+            Self::Run(run) => !run.output.captures(),
             Self::Control { foreground, .. } => *foreground,
             _ => false,
         }
@@ -86,7 +85,7 @@ impl Operation {
         terminal: Option<&rill_system::terminal::Terminal>,
     ) -> io::Result<()> {
         match self {
-            Self::Run(run) | Self::Glob(run) => run.advance(terminal).await,
+            Self::Run(run) => run.advance(terminal).await,
             Self::Settled(_) | Self::Ready(_) => Ok(()),
             Self::Control { .. } => unreachable!("job table owns control polling"),
             Self::Launch(launch) => launch.job.commit().await,
@@ -115,7 +114,7 @@ impl Operation {
                 entry.job.cancel().await
             }
             Self::Control { .. } => Ok(()),
-            Self::Run(mut run) | Self::Glob(mut run) => run.job.cancel().await,
+            Self::Run(mut run) => run.job.cancel().await,
             Self::Launch(mut launch) => launch.cancel().await,
             Self::Write { mut writer, .. } => writer.cancel().await,
             Self::File(worker) => {
@@ -138,7 +137,7 @@ fn poll_control(
     use std::task::Poll;
     let mut state = entry.job.poll()?;
     if foreground && !*started && state != State::Finished {
-        entry.foreground_native(terminal)?;
+        entry.foreground(terminal)?;
         *started = true;
         state = entry.job.poll()?;
     }
@@ -302,7 +301,7 @@ impl Operations {
                         entry.modes = Some(terminal.modes()?);
                     }
                 }
-                Operation::Run(run) | Operation::Glob(run) => {
+                Operation::Run(run) => {
                     if self.foreground.front() == Some(key)
                         && let Some(terminal) = terminal
                     {
@@ -339,9 +338,9 @@ impl Operations {
                     jobs.entries
                         .get_mut(id)
                         .expect("attached foreground job")
-                        .foreground_native(terminal)?;
+                        .foreground(terminal)?;
                 }
-                Operation::Run(run) | Operation::Glob(run) => {
+                Operation::Run(run) => {
                     if self.foreground.front() == Some(key)
                         && let Some(terminal) = terminal
                     {
@@ -375,7 +374,6 @@ impl Session {
             .expect("ready operation remains owned");
         let foreground = self.operations.foreground.front() == Some(&key);
         self.operations.foreground.retain(|entry| *entry != key);
-        let glob = matches!(&operation, Operation::Glob(_));
         let result = async {
             if let Err(error) = result {
                 let cleanup = operation.cancel(&mut self.jobs).await;
@@ -397,7 +395,7 @@ impl Session {
                         entry.acknowledged = true;
                     }
                     entry
-                        .native_response(
+                        .response(
                             id,
                             if foreground {
                                 RunMode::Checked
@@ -407,18 +405,13 @@ impl Session {
                         )
                         .map_err(SourceError::from)
                 }
-                Operation::Run(mut run) | Operation::Glob(mut run) => {
+                Operation::Run(mut run) => {
                     if let Err(error) = run.job.reap() {
                         let cleanup = run.job.cancel().await;
-                        return Err(match cleanup {
-                            Ok(()) => error.into(),
-                            Err(cleanup) => SourceError::Cleanup {
-                                primary: Box::new(error.into()),
-                                notes: vec![cleanup.to_string()],
-                            },
-                        });
+                        return Err(SourceError::from(error)
+                            .with_cleanup(cleanup.err().map(SourceError::from)));
                     }
-                    if !run.captures() && run.job.interrupted() && !self.engine.cleaning() {
+                    if !run.output.captures() && run.job.interrupted() && !self.engine.cleaning() {
                         self.interrupted = true;
                         return Err(io::Error::new(
                             io::ErrorKind::Interrupted,
@@ -426,12 +419,7 @@ impl Session {
                         )
                         .into());
                     }
-                    let response = run.response()?;
-                    if glob {
-                        super::glob::response(response)
-                    } else {
-                        Ok(response)
-                    }
+                    run.response()
                 }
                 Operation::Ready(result) => self.publish_product(result?),
                 Operation::Launch(launch) => Ok(self.publish_launch(*launch)),
@@ -538,12 +526,15 @@ impl Session {
                     started: false,
                 }
             }
-            Request::Glob(pattern) => Operation::Glob(Box::new(self.prepare_glob(pattern).await?)),
+            Request::Glob(pattern) => Operation::Run(Box::new(self.prepare_glob(pattern).await?)),
             Request::Run {
                 plan,
                 mode,
                 max_bytes,
-            } => Operation::Run(Box::new(self.prepare_run(plan, mode, max_bytes).await?)),
+            } => Operation::Run(Box::new(
+                self.prepare_run(plan, super::execution::RunOutput::Command(mode), max_bytes)
+                    .await?,
+            )),
             Request::OpenFile { path, append } => {
                 let cwd = self.snapshot.cwd.try_clone()?;
                 Operation::File(tokio::task::spawn_blocking(move || {

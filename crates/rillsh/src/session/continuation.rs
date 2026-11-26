@@ -10,7 +10,6 @@ pub(super) enum Pending {
     Reply(Result<Response, Error>),
     Output { stderr: bool },
     Run(Box<Running>),
-    Glob(Box<Running>),
     Launch(Box<super::launch::Launching>),
     Control { id: i64, operation: Control },
     Read { keys: Vec<SourceId>, wait: bool },
@@ -145,6 +144,10 @@ impl Session {
     }
     fn restore(&mut self, id: i64) -> Result<(), Error> {
         self.engine.activate(id)?;
+        self.resumers = self.restore_resources(id);
+        Ok(())
+    }
+    fn restore_resources(&mut self, id: i64) -> Vec<i64> {
         let entry = self
             .suspended
             .remove(&id)
@@ -153,8 +156,7 @@ impl Session {
         self.writers = entry.writers;
         self.operations = entry.operations;
         self.pending = entry.pending;
-        self.resumers = entry.resumers;
-        Ok(())
+        entry.resumers
     }
     pub(super) async fn park(&mut self) -> Result<(), Error> {
         self.suspend_requested = false;
@@ -183,7 +185,7 @@ impl Session {
         self.operations
             .suspend(self.terminal.as_ref(), &mut self.jobs)
             .await?;
-        if let Some(Pending::Run(run) | Pending::Glob(run)) = &mut self.pending {
+        if let Some(Pending::Run(run)) = &mut self.pending {
             run.suspend(self.terminal.as_ref().expect("interactive suspension"))
                 .await?;
         }
@@ -247,15 +249,7 @@ impl Session {
             stopped.resumers.insert(0, caller);
             return Ok(());
         }
-        let saved = self
-            .suspended
-            .remove(&caller)
-            .expect("foreground caller remains retained");
-        self.sources = saved.sources;
-        self.writers = saved.writers;
-        self.operations = saved.operations;
-        self.pending = saved.pending;
-        self.resumers = saved.resumers;
+        self.resumers = self.restore_resources(caller);
         self.interrupted = false;
         let result = match (result, self.resume_owned()) {
             (Ok(()), result) => result,
@@ -287,15 +281,8 @@ impl Session {
             let Some(caller) = self.resumers.pop() else {
                 return Error::combine(failures).and(result);
             };
-            let parent = self
-                .suspended
-                .remove(&caller)
-                .expect("retained foreground chain");
-            self.sources = parent.sources;
-            self.writers = parent.writers;
-            self.operations = parent.operations;
-            self.pending = parent.pending;
-            self.resumers.extend(parent.resumers);
+            let outer = self.restore_resources(caller);
+            self.resumers.extend(outer);
             setup = if cancel {
                 self.engine.activate(caller)
             } else {
@@ -309,9 +296,7 @@ impl Session {
             Some(Pending::Output { stderr }) => {
                 self.writers.cancel(stderr).await.map_err(Error::from)
             }
-            Some(Pending::Run(mut run) | Pending::Glob(mut run)) => {
-                run.job.cancel().await.map_err(Error::from)
-            }
+            Some(Pending::Run(mut run)) => run.job.cancel().await.map_err(Error::from),
             Some(Pending::Launch(mut launch)) => launch.cancel().await.map_err(Error::from),
             Some(Pending::Control {
                 id,
@@ -333,7 +318,7 @@ impl Session {
         if let Some(Pending::Launch(launch)) = &mut self.pending {
             launch.resume()?;
         }
-        if let Some(Pending::Run(run) | Pending::Glob(run)) = &mut self.pending {
+        if let Some(Pending::Run(run)) = &mut self.pending {
             run.resume(self.terminal.as_ref().expect("interactive resumption"))?;
         }
         Ok(())

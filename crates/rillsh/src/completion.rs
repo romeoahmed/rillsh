@@ -90,8 +90,7 @@ async fn collect(job: &mut Job) -> io::Result<Vec<u8>> {
     job.wait().await?;
     if job
         .terminations()
-        .iter()
-        .any(|status| *status != Some(rill_system::job::Termination::Exited(0)))
+        .any(|status| status != Some(rill_system::job::Termination::Exited(0)))
     {
         return Err(io::Error::other("completion worker failed"));
     }
