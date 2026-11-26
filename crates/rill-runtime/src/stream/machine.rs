@@ -218,22 +218,7 @@ impl<'gc> Task<'gc> {
                 }
             } else {
                 if !self.settled && !matches!(self.consumer, Consumer::One | Consumer::Through(_)) {
-                    // Dynamic flat-map children are owned only while active. Harvest them
-                    // once at cutoff; exhausted children have already closed themselves.
-                    walk(self.source, |source| match source {
-                        Source::External(key) | Source::Feed { sink: key, .. }
-                            if !self.owned.contains(&key) =>
-                        {
-                            self.owned.push(key);
-                        }
-                        Source::Producer(producer)
-                            if !self.producers.iter().any(|p| Gc::ptr_eq(*p, producer)) =>
-                        {
-                            self.producers.push(producer);
-                        }
-                        _ => {}
-                    });
-                    self.settled = true;
+                    self.settle_graph();
                 }
                 let value = self.finished.take().unwrap_or_else(|| self.finish(mc));
                 if !self.merges.is_empty() {
@@ -266,6 +251,26 @@ impl<'gc> Task<'gc> {
         }
         Ok(Step::Yield)
     }
+    /// Retain the live graph through cleanup, including dynamically opened flat-map children.
+    fn settle_graph(&mut self) {
+        walk(self.source, |source| match source {
+            Source::External(key) | Source::Feed { sink: key, .. }
+                if !self.owned.contains(&key) =>
+            {
+                self.owned.push(key);
+            }
+            Source::Producer(producer)
+                if !self.producers.iter().any(|p| Gc::ptr_eq(*p, producer)) =>
+            {
+                self.producers.push(producer);
+            }
+            Source::Merge(merge) if !self.merges.iter().any(|m| Gc::ptr_eq(*m, merge)) => {
+                self.merges.push(merge);
+            }
+            _ => {}
+        });
+        self.settled = true;
+    }
     fn action(
         &mut self,
         mc: &Mutation<'gc>,
@@ -287,6 +292,7 @@ impl<'gc> Task<'gc> {
             }
             Action::FeedInput(source) => {
                 if let Some(key) = super::feed::received(mc, source, self.item.take())? {
+                    self.settle_graph();
                     self.actions.push(Action::Discard);
                     return Ok(Some(Step::Host(Request::Send { key, bytes: None })));
                 }
@@ -300,7 +306,7 @@ impl<'gc> Task<'gc> {
                     wait: true,
                 })));
             }
-            Action::FeedWritten(source) => return self.feed_written(mc, source),
+            Action::FeedWritten(source) => self.feed_written(mc, source)?,
             Action::External(source) => {
                 let reply = self.reply.take().expect("source response");
                 let (_, values) = super::merge::ready(reply)?;
@@ -525,11 +531,7 @@ impl<'gc> Task<'gc> {
         }
         Ok(None)
     }
-    fn feed_written(
-        &mut self,
-        mc: &Mutation<'gc>,
-        source: Node<'gc>,
-    ) -> Result<Option<Step<'gc>>, Error> {
+    fn feed_written(&mut self, mc: &Mutation<'gc>, source: Node<'gc>) -> Result<(), Error> {
         let (_, response) = super::merge::ready(self.reply.take().expect("write response"))?;
         let Value::List(values) = response else {
             unreachable!("write response list")
@@ -537,13 +539,13 @@ impl<'gc> Task<'gc> {
         let [Value::Bool(open)] = values.as_slice() else {
             unreachable!("write acknowledgment")
         };
-        let keys = super::feed::written(mc, source, *open);
-        self.actions.push(Action::Pull(source));
-        if !keys.is_empty() {
-            self.actions.push(Action::Discard);
-            return Ok(Some(Step::Host(Request::Close(keys))));
+        if *open {
+            super::feed::written(mc, source);
+            self.actions.push(Action::Pull(source));
+        } else {
+            self.settle_graph();
         }
-        Ok(None)
+        Ok(())
     }
     fn folded(&mut self, mc: &Mutation<'gc>) -> Result<(), Error> {
         let reply = self.reply.take().expect("fold callback result");

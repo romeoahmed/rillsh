@@ -48,6 +48,16 @@ fn source_reads_are_bounded_and_require_utf8() {
 }
 
 #[test]
+fn source_lookup_preserves_directory_only_path_endings() {
+    let temporary = tempfile::tempdir().unwrap();
+    fs::write(temporary.path().join("module.rill"), "").unwrap();
+    let directory = Directory::open(temporary.path()).unwrap();
+    for spelling in ["module.rill/", "module.rill/."] {
+        assert!(directory.source(Path::new(spelling)).is_err(), "{spelling}");
+    }
+}
+
+#[test]
 fn directories_and_fifos_are_not_source_files() {
     let temporary = tempfile::tempdir().unwrap();
     fs::create_dir(temporary.path().join("directory")).unwrap();

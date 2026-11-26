@@ -206,7 +206,7 @@ impl<'gc> Closure<'gc> {
 #[collect(require_static)]
 pub struct Descriptor {
     pub name: String,
-    pub fields: Vec<String>,
+    pub fields: indexmap::IndexSet<String>,
 }
 
 #[derive(Collect)]
@@ -387,9 +387,10 @@ impl<'gc> Value<'gc> {
         values: impl IntoIterator<Item = Self>,
         owner: Option<u64>,
     ) -> Result<(), Error> {
-        let mut pending: Vec<_> = values.into_iter().collect();
+        let mut roots = values.into_iter();
+        let mut pending = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        while let Some(value) = pending.pop() {
+        while let Some(value) = pending.pop().or_else(|| roots.next()) {
             match value {
                 Self::Stream(token) if Some(token.borrow().owner) != owner => {
                     return Err(Error::new(

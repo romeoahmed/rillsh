@@ -164,7 +164,7 @@ impl Session {
         self.suspend_requested = false;
         if let Err(mut error) = self.freeze_active().await {
             if let Err(cleanup) = self.cancel_pending().await {
-                error.notes.push(cleanup.to_string());
+                error.attach(cleanup);
             }
             if let Err(cleanup) = self.sources.resume() {
                 error.notes.push(cleanup.to_string());
@@ -277,7 +277,7 @@ impl Session {
             (Ok(()), result) => result,
             (Err(mut error), resumed) => {
                 if let Err(cleanup) = resumed {
-                    error.notes.push(cleanup.to_string());
+                    error.attach(cleanup);
                 }
                 Err(error)
             }
@@ -305,12 +305,7 @@ impl Session {
                 result
             };
             let Some(caller) = self.resumers.pop() else {
-                let mut failures = failures.into_iter();
-                if let Some(mut error) = failures.next() {
-                    error.notes.extend(failures.map(|error| error.to_string()));
-                    return Err(error);
-                }
-                return result;
+                return Error::combine(failures).and(result);
             };
             let parent = self
                 .suspended
@@ -381,7 +376,7 @@ impl Session {
                 Ok(()) => Ok(()),
                 Err(mut error) => {
                     if let Err(cleanup) = self.cancel_pending().await {
-                        error.notes.push(cleanup.to_string());
+                        error.attach(cleanup);
                     }
                     self.engine.fail(error)
                 }
@@ -410,7 +405,7 @@ impl Session {
         match (result, cleanup_error) {
             (Ok(()), Some(error)) => Err(error),
             (Err(mut error), Some(cleanup)) => {
-                error.notes.push(cleanup.to_string());
+                error.attach(cleanup);
                 Err(error)
             }
             (result, None) => result,
@@ -424,41 +419,27 @@ impl Session {
         &mut self,
         result: Result<(), Error>,
     ) -> Result<(), Error> {
-        let keys = self
+        let operations = self
             .operations
             .close_all(self.terminal.as_ref(), &mut self.jobs)
-            .await
-            .map_err(Error::from);
-        let mut cleanup = self.sources.close_all().await.map_err(Error::from);
-        if let Err(error) = keys {
-            match &mut cleanup {
-                Ok(()) => cleanup = Err(error),
-                Err(primary) => primary.notes.push(error.to_string()),
-            }
-        }
-        if let Err(error) = self.writers.finish().await {
-            match &mut cleanup {
-                Ok(()) => cleanup = Err(Error::from_io(&error)),
-                Err(primary) => primary.notes.push(error.to_string()),
-            }
-        }
-        if let Some(terminal) = &self.terminal
-            && let Err(error) = terminal.restore()
-        {
-            match &mut cleanup {
-                Ok(()) => cleanup = Err(Error::from_io(&error)),
-                Err(primary) => primary.notes.push(error.to_string()),
-            }
-        }
-        match (result, cleanup) {
-            (Ok(()), cleanup) => cleanup,
-            (Err(mut error), cleanup) => {
-                if let Err(cleanup) = cleanup {
-                    error.notes.push(cleanup.to_string());
-                }
-                Err(error)
-            }
-        }
+            .await;
+        let sources = self.sources.close_all().await;
+        let writers = self.writers.finish().await;
+        let terminal = self
+            .terminal
+            .as_ref()
+            .map_or(Ok(()), rill_system::terminal::Terminal::restore);
+        Error::combine(
+            [
+                result.err(),
+                operations.err().map(Error::from),
+                sources.err().map(Error::from),
+                writers.err(),
+                terminal.err().map(Error::from),
+            ]
+            .into_iter()
+            .flatten(),
+        )
     }
     #[expect(
         clippy::future_not_send,
@@ -477,12 +458,6 @@ impl Session {
                 errors.push(error);
             }
         }
-        let mut errors = errors.into_iter();
-        if let Some(mut error) = errors.next() {
-            error.notes.extend(errors.map(|error| error.to_string()));
-            Err(error)
-        } else {
-            Ok(())
-        }
+        Error::combine(errors)
     }
 }

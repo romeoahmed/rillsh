@@ -59,12 +59,11 @@ impl Capture {
 impl Running {
     pub fn reads_stdin(&self) -> bool {
         !self.captures()
-            && self.plan.stages.first().is_some_and(|stage| {
-                !stage
-                    .redirects
-                    .iter()
-                    .any(|redirect| matches!(redirect, rill_system::plan::Redirect::Read(_)))
-            })
+            && self
+                .plan
+                .stages
+                .first()
+                .is_some_and(rill_system::plan::Stage::uses_input)
     }
 
     pub const fn captures(&self) -> bool {
@@ -238,7 +237,12 @@ impl Session {
             .terminal
             .as_ref()
             .map_or(Ok(()), rill_system::terminal::Terminal::restore);
-        let result = result.and(restoration);
+        let result = Error::combine(
+            [result.err(), restoration.err()]
+                .into_iter()
+                .flatten()
+                .map(Error::from),
+        );
         match result {
             Ok(()) => {
                 run.job.reap()?;
@@ -248,8 +252,7 @@ impl Session {
                 }
                 run.response().map_err(Error::from)
             }
-            Err(error) => {
-                let mut error = Error::from_io(&error);
+            Err(mut error) => {
                 if let Err(cleanup) = run.job.cancel().await {
                     error.notes.push(cleanup.to_string());
                 }

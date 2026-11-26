@@ -26,10 +26,10 @@ impl Budget {
             .ok_or_else(|| Error::new("LimitExceeded", "retained values exceed the byte limit"))?;
         Ok(())
     }
-    pub fn value(&mut self, value: Value<'_>) -> Result<(), Error> {
+    pub fn value(&mut self, mut value: Value<'_>) -> Result<(), Error> {
         self.charge(size_of::<Value<'_>>())?;
-        let mut pending = vec![value];
-        while let Some(value) = pending.pop() {
+        let mut pending = Vec::new();
+        loop {
             match value {
                 Value::String(s) if self.seen.insert(Gc::as_ptr(s).addr()) => {
                     self.charge(size_of::<String>().saturating_add(s.capacity()))?;
@@ -110,15 +110,18 @@ impl Budget {
                 {
                     self.charge(size_of::<crate::value::Descriptor>())?;
                     self.charge(descriptor.name.capacity())?;
-                    self.strings(&descriptor.fields)?;
+                    self.field_names(&descriptor.fields)?;
                 }
                 Value::Plan(plan) if self.seen.insert(Gc::as_ptr(plan).addr()) => {
                     self.plan(&plan.0)?;
                 }
                 _ => {}
             }
+            let Some(child) = pending.pop() else {
+                return Ok(());
+            };
+            value = child;
         }
-        Ok(())
     }
 }
 
@@ -181,10 +184,14 @@ impl Budget {
     }
     fn layout(&mut self, layout: &std::rc::Rc<indexmap::IndexSet<String>>) -> Result<(), Error> {
         if self.seen.insert(std::rc::Rc::as_ptr(layout).addr()) {
-            self.charge(layout.capacity().saturating_mul(size_of::<String>()))?;
-            for name in layout.iter() {
-                self.charge(name.capacity())?;
-            }
+            self.field_names(layout)?;
+        }
+        Ok(())
+    }
+    fn field_names(&mut self, names: &indexmap::IndexSet<String>) -> Result<(), Error> {
+        self.charge(names.capacity().saturating_mul(size_of::<String>()))?;
+        for name in names {
+            self.charge(name.capacity())?;
         }
         Ok(())
     }

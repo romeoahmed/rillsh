@@ -521,24 +521,41 @@ impl Sources {
 }
 
 impl SourceError {
-    pub(crate) fn combine(errors: impl IntoIterator<Item = Self>) -> Result<(), Self> {
+    /// Combine observed failures, retaining nested notes in their original order.
+    ///
+    /// # Errors
+    /// Returns the first error with subsequent failures attached as notes.
+    pub fn combine(errors: impl IntoIterator<Item = Self>) -> Result<(), Self> {
         let mut errors = errors.into_iter();
         let Some(primary) = errors.next() else {
             return Ok(());
         };
-        let notes: Vec<_> = errors
-            .map(|error| match error {
-                Self::Cleanup { primary, notes } => format!("{primary}; {}", notes.join("; ")),
-                error => error.to_string(),
-            })
-            .collect();
+        Err(primary.with_cleanup(errors))
+    }
+    /// Attach subsequent cleanup failures without replacing the primary error.
+    #[must_use]
+    pub fn with_cleanup(self, errors: impl IntoIterator<Item = Self>) -> Self {
+        let mut notes = Vec::new();
+        for error in errors {
+            error.append_notes(&mut notes);
+        }
         if notes.is_empty() {
-            Err(primary)
+            self
         } else {
-            Err(Self::Cleanup {
-                primary: Box::new(primary),
+            Self::Cleanup {
+                primary: Box::new(self),
                 notes,
-            })
+            }
+        }
+    }
+    fn append_notes(self, output: &mut Vec<String>) {
+        match self {
+            Self::Cleanup { primary, notes } => {
+                primary.append_notes(output);
+                output.extend(notes);
+            }
+            Self::Selected { error, .. } => error.append_notes(output),
+            error => output.push(error.to_string()),
         }
     }
 }

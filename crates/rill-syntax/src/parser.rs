@@ -22,14 +22,11 @@ pub struct Diagnostic {
 }
 
 type State = chumsky::inspector::TruncateState<Expr>;
-type Extra<'a> = extra::Full<Rich<'a, Token>, State, bool>;
+type Extra<'a> = extra::Full<Rich<'a, Token, Span>, State, bool>;
 
-fn add(state: &mut State, kind: ExprKind, span: SimpleSpan) -> ExprId {
+fn add(state: &mut State, kind: ExprKind, span: Span) -> ExprId {
     let id = ExprId(state.len());
-    state.push(Expr {
-        kind,
-        span: span.into_range(),
-    });
+    state.push(Expr { kind, span });
     id
 }
 
@@ -41,12 +38,12 @@ fn node<'a>(
     add(e.state(), kind, span)
 }
 
-type TokenInput<'a> = MappedInput<'a, Token, SimpleSpan, &'a [(Token, SimpleSpan)]>;
+type TokenInput<'a> = MappedInput<'a, Token, Span, &'a [Token]>;
 type P<'a, T> = Boxed<'a, 'a, TokenInput<'a>, T, Extra<'a>>;
 
 fn token<'a>(kind: Kind) -> P<'a, ()> {
-    any()
-        .filter(move |t: &Token| t.kind == kind)
+    any_ref()
+        .filter(move |t: &&Token| t.kind == kind)
         .ignored()
         .boxed()
 }
@@ -54,8 +51,8 @@ fn nl<'a>() -> chumsky::combinator::Repeated<P<'a, ()>, (), TokenInput<'a>, Extr
     token(Kind::Newline).repeated()
 }
 fn soft<'a>() -> chumsky::combinator::Repeated<P<'a, ()>, (), TokenInput<'a>, Extra<'a>> {
-    any()
-        .try_map_with(|t: Token, e| {
+    any_ref()
+        .try_map_with(|t: &Token, e| {
             if t.kind == Kind::Newline && *e.ctx() {
                 Ok(())
             } else {
@@ -222,8 +219,8 @@ fn parameter<'a>() -> P<'a, Pattern> {
         .boxed()
 }
 fn separated_parameter<'a>() -> P<'a, Pattern> {
-    any()
-        .filter(|t: &Token| t.separated && t.kind != Kind::Newline)
+    any_ref()
+        .filter(|t: &&Token| t.separated && t.kind != Kind::Newline)
         .rewind()
         .ignored()
         .or(nl().at_least(1).ignored())
@@ -258,8 +255,8 @@ fn pipeline(expression: P<'_, ExprId>) -> P<'_, Vec<Stage>> {
     let redirect = select! { Token { kind: Kind::Redirect(kind), .. } if kind != token::Redirect::ErrorToOutput => kind }
         .then(scalar.clone()).map(|(kind, value)| CommandPart::Redirect(kind, Some(value)))
         .or(token(Kind::Redirect(token::Redirect::ErrorToOutput)).to(CommandPart::Redirect(token::Redirect::ErrorToOutput, None)));
-    let part = redirect.or(any()
-        .filter(|t: &Token| t.separated && t.kind != Kind::Newline)
+    let part = redirect.or(any_ref()
+        .filter(|t: &&Token| t.separated && t.kind != Kind::Newline)
         .rewind()
         .ignore_then(argument)
         .map(CommandPart::Argument));
@@ -291,7 +288,7 @@ fn closure(block: P<'_, Vec<Statement>>) -> P<'_, ExprId> {
         .then_ignore(token(Kind::CloseBrace))
         .map_with(|((first, rest), statements), e| {
             let span = e.span();
-            let body = add(e.state(), ExprKind::Block(statements), span);
+            let body = add(e.state(), ExprKind::Block(statements), span.clone());
             add(
                 e.state(),
                 ExprKind::Closure {
@@ -319,7 +316,7 @@ fn closure(block: P<'_, Vec<Statement>>) -> P<'_, ExprId> {
         .then_ignore(token(Kind::CloseBrace))
         .map_with(|((name, parameters), statements), e| {
             let span = e.span();
-            let body = add(e.state(), ExprKind::Block(statements), span);
+            let body = add(e.state(), ExprKind::Block(statements), span.clone());
             add(
                 e.state(),
                 ExprKind::Closure {
@@ -365,7 +362,9 @@ fn aggregates<'a>(expression: P<'a, ExprId>, block: P<'a, Vec<Statement>>) -> P<
         .try_map_with(|((key, shorthand), value), e| {
             let span = e.span();
             let value = value
-                .or_else(|| shorthand.then(|| add(e.state(), ExprKind::Name(key.clone()), span)))
+                .or_else(|| {
+                    shorthand.then(|| add(e.state(), ExprKind::Name(key.clone()), span.clone()))
+                })
                 .ok_or_else(|| Rich::custom(span, "expected ':' and a field value"))?;
             Ok((key, value))
         });
@@ -380,8 +379,8 @@ fn aggregates<'a>(expression: P<'a, ExprId>, block: P<'a, Vec<Statement>>) -> P<
     choice((record, list, grouped, token(Kind::Do).ignore_then(body))).boxed()
 }
 fn application<'a>(expression: P<'a, ExprId>, atom: P<'a, ExprId>) -> P<'a, ExprId> {
-    let suffix = any()
-        .filter(|t: &Token| !t.separated && matches!(t.kind, Kind::Dot | Kind::OpenList))
+    let suffix = any_ref()
+        .filter(|t: &&Token| !t.separated && matches!(t.kind, Kind::Dot | Kind::OpenList))
         .rewind()
         .ignore_then(
             token(Kind::Dot)
@@ -397,7 +396,7 @@ fn application<'a>(expression: P<'a, ExprId>, atom: P<'a, ExprId>) -> P<'a, Expr
         );
     let suffixed = atom.foldl_with(suffix.repeated(), |base, suffix, e| {
         let end = e.span().end;
-        let span = SimpleSpan::from(e.state()[base.0].span.start..end);
+        let span = e.state()[base.0].span.start..end;
         add(
             e.state(),
             match suffix {
@@ -408,8 +407,8 @@ fn application<'a>(expression: P<'a, ExprId>, atom: P<'a, ExprId>) -> P<'a, Expr
         )
     });
     let application = suffixed.clone().foldl_with(
-        any()
-            .filter(|t: &Token| t.separated && t.kind != Kind::Newline)
+        any_ref()
+            .filter(|t: &&Token| t.separated && t.kind != Kind::Newline)
             .rewind()
             .ignored()
             .or(soft().at_least(1).ignored())
@@ -478,14 +477,13 @@ fn control(expression: P<'_, ExprId>) -> P<'_, ExprId> {
     conditional.or(matching).boxed()
 }
 fn binary(base: P<'_, ExprId>) -> P<'_, ExprId> {
-    let mut operators = base;
-    for level in [
-        vec![
+    const LEVELS: &[&[(Kind, Binary)]] = &[
+        &[
             (Kind::Star, Binary::Multiply),
             (Kind::Slash, Binary::Divide),
         ],
-        vec![(Kind::Plus, Binary::Add), (Kind::Minus, Binary::Subtract)],
-        vec![
+        &[(Kind::Plus, Binary::Add), (Kind::Minus, Binary::Subtract)],
+        &[
             (Kind::Equal, Binary::Equal),
             (Kind::NotEqual, Binary::NotEqual),
             (Kind::Less, Binary::Less),
@@ -493,11 +491,13 @@ fn binary(base: P<'_, ExprId>) -> P<'_, ExprId> {
             (Kind::Greater, Binary::Greater),
             (Kind::GreaterEqual, Binary::GreaterEqual),
         ],
-        vec![(Kind::And, Binary::And)],
-        vec![(Kind::Or, Binary::Or)],
-        vec![(Kind::With, Binary::With)],
-        vec![(Kind::ValuePipe, Binary::Pipe)],
-    ] {
+        &[(Kind::And, Binary::And)],
+        &[(Kind::Or, Binary::Or)],
+        &[(Kind::With, Binary::With)],
+        &[(Kind::ValuePipe, Binary::Pipe)],
+    ];
+    let mut operators = base;
+    for &level in LEVELS {
         let maximum = if level[0].0 == Kind::Equal {
             1
         } else {
@@ -508,13 +508,15 @@ fn binary(base: P<'_, ExprId>) -> P<'_, ExprId> {
         } else {
             soft().ignored().boxed()
         };
-        let op = leading.ignore_then(any()).try_map(move |t: Token, span| {
-            level
-                .iter()
-                .find(|(kind, _)| *kind == t.kind)
-                .map(|(_, op)| *op)
-                .ok_or_else(|| Rich::custom(span, "expected operator"))
-        });
+        let op = leading
+            .ignore_then(any_ref())
+            .try_map(move |t: &Token, span| {
+                level
+                    .iter()
+                    .find(|(kind, _)| *kind == t.kind)
+                    .map(|(_, op)| *op)
+                    .ok_or_else(|| Rich::custom(span, "expected operator"))
+            });
         operators = operators
             .clone()
             .foldl_with(
@@ -547,7 +549,7 @@ fn functions(expression: P<'_, ExprId>) -> P<'_, Statement> {
         .then_ignore(nl())
         .then(expression)
         .map_with(|((name, parameters), body), extra| Function {
-            span: extra.span().into_range(),
+            span: extra.span(),
             name,
             parameters,
             body,
@@ -693,6 +695,13 @@ fn grammar<'a>() -> P<'a, Vec<Statement>> {
 /// # Errors
 /// Returns lexical, grammar, or structural binding diagnostics with byte spans.
 pub fn parse(name: &str, source: &str) -> Result<Module, Vec<Diagnostic>> {
+    parse_with_tokens(name, source).map(|(module, _)| module)
+}
+
+pub fn parse_with_tokens(
+    name: &str,
+    source: &str,
+) -> Result<(Module, Vec<Token>), Vec<Diagnostic>> {
     let tokens = token::lex(source).map_err(|e| {
         vec![Diagnostic {
             span: e.span,
@@ -700,18 +709,9 @@ pub fn parse(name: &str, source: &str) -> Result<Module, Vec<Diagnostic>> {
             incomplete: e.incomplete,
         }]
     })?;
-    let spanned: Vec<_> = tokens
-        .into_iter()
-        .map(|t| {
-            let span = SimpleSpan::from(t.span.clone());
-            (t, span)
-        })
-        .collect();
-    let input: TokenInput<'_> = spanned
+    let input: TokenInput<'_> = tokens
         .as_slice()
-        .map(SimpleSpan::from(source.len()..source.len()), |(t, span)| {
-            (t, span)
-        });
+        .map(source.len()..source.len(), |t| (t, &t.span));
     let mut state = State::from(Vec::new());
     let statements = grammar()
         .parse_with_state(input, &mut state)
@@ -720,7 +720,7 @@ pub fn parse(name: &str, source: &str) -> Result<Module, Vec<Diagnostic>> {
             errors
                 .into_iter()
                 .map(|e| Diagnostic {
-                    span: e.span().into_range(),
+                    span: e.span().clone(),
                     message: e.reason().to_string(),
                     incomplete: e.span().start >= source.len(),
                 })
@@ -733,5 +733,5 @@ pub fn parse(name: &str, source: &str) -> Result<Module, Vec<Diagnostic>> {
         nodes: state.0,
     };
     crate::validate::validate(&module)?;
-    Ok(module)
+    Ok((module, tokens))
 }

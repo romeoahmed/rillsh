@@ -87,13 +87,7 @@ impl Jobs {
                 errors.push(error);
             }
         }
-        let mut errors = errors.into_iter();
-        let Some(first) = errors.next() else {
-            return Ok(());
-        };
-        let mut error = Error::from_io(&first);
-        error.notes.extend(errors.map(|error| error.to_string()));
-        Err(error)
+        Error::combine(errors.into_iter().map(Error::from))
     }
 }
 impl Entry {
@@ -309,17 +303,15 @@ impl super::Session {
     pub async fn shutdown(&mut self, script: bool) -> Result<(), Error> {
         let unacknowledged = script && self.exit.is_none() && self.jobs.unacknowledged();
         let evaluations = self.shutdown_evaluations().await;
-        let cleanup = self.jobs.shutdown().await.and(evaluations);
-        if unacknowledged {
-            let mut error = Error::new(
-                "JobsActive",
-                "script ended with unacknowledged jobs; wait, foreground, or cancel them explicitly",
-            );
-            if let Err(cleanup) = cleanup {
-                error.notes.push(cleanup.to_string());
-            }
-            return Err(error);
-        }
-        cleanup
+        let jobs = self.jobs.shutdown().await;
+        let active = unacknowledged.then(|| Error::new(
+            "JobsActive",
+            "script ended with unacknowledged jobs; wait, foreground, or cancel them explicitly",
+        ));
+        Error::combine(
+            [active, evaluations.err(), jobs.err()]
+                .into_iter()
+                .flatten(),
+        )
     }
 }

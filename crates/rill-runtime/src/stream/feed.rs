@@ -84,11 +84,7 @@ pub(super) fn received<'gc>(
             Ok(None)
         }
         Some(_) => Err(Error::type_error("through requires Bytes chunks")),
-        None => {
-            let sink = *sink;
-            *data = Some(Source::Empty);
-            Ok(Some(sink))
-        }
+        None => Ok(Some(*sink)),
     }
 }
 
@@ -99,30 +95,16 @@ pub(super) fn sink(source: Node<'_>) -> SourceId {
     sink
 }
 
-pub(super) fn written<'gc>(mc: &Mutation<'gc>, source: Node<'gc>, open: bool) -> Vec<SourceId> {
+pub(super) fn written<'gc>(mc: &Mutation<'gc>, source: Node<'gc>) {
     let mut data = source.borrow_mut(mc);
-    let Some(Source::Feed {
-        input,
-        sink,
-        chunk,
-        offset,
-    }) = &mut *data
-    else {
+    let Some(Source::Feed { chunk, offset, .. }) = &mut *data else {
         unreachable!("through write continuation")
     };
-    if open {
-        if let Some(Value::Bytes(bytes)) = chunk
-            && *offset == bytes.0.len()
-        {
-            *chunk = None;
-            *offset = 0;
-        }
-        Vec::new()
-    } else {
-        let mut keys = super::machine::resources(*input);
-        keys.push(*sink);
-        *data = Some(Source::Empty);
-        keys
+    if let Some(Value::Bytes(bytes)) = chunk
+        && *offset == bytes.0.len()
+    {
+        *chunk = None;
+        *offset = 0;
     }
 }
 
@@ -132,23 +114,9 @@ pub(super) fn connect<'gc>(
     input: Value<'gc>,
     owner: u64,
 ) -> Result<super::Outcome<'gc>, Error> {
-    use rill_system::plan::Redirect;
-    if plan.stages.first().is_some_and(|stage| {
-        stage
-            .redirects
-            .iter()
-            .any(|redirect| matches!(redirect, Redirect::Read(_)))
-    }) || plan.stages.last().is_some_and(|stage| {
-        stage.redirects.iter().any(|redirect| {
-            matches!(
-                redirect,
-                Redirect::Write {
-                    stream: rill_system::plan::Output::Stdout,
-                    ..
-                }
-            )
-        })
-    }) {
+    if plan.stages.first().is_some_and(|stage| !stage.uses_input())
+        || plan.stages.last().is_some_and(|stage| !stage.uses_output())
+    {
         return Err(Error::type_error(
             "through cannot redirect its input or output",
         ));

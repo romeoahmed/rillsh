@@ -203,15 +203,21 @@ fn script_imports_resolve_from_the_script_directory() -> io::Result<()> {
         &script,
         "import \"./module.rill\" as module; print (string module.answer)",
     )?;
-    let output = Command::new(env!("CARGO_BIN_EXE_rillsh"))
-        .arg(script)
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"42\n");
+    for use_basename in [false, true] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rillsh"));
+        if use_basename {
+            command.current_dir(directory.path()).arg("main.rill");
+        } else {
+            command.arg(&script);
+        }
+        let output = command.output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"42\n");
+    }
     Ok(())
 }
 
@@ -400,6 +406,28 @@ fn through_pumps_both_directions_and_rejects_conflicting_redirects() {
         r#"print (match attempt { () => chunks (bytes []) |> through (plan { ^sh -c "exit 7" }) |> collect_bytes } of { Result.Err {error} => error.kind, _ => "unexpected" })"#,
         b"ProcessError\n",
     );
+}
+
+#[test]
+fn through_releases_dynamic_producers_before_returning_output() {
+    for (limit, command) in [
+        ("|> take 1", "cat"),
+        (
+            "",
+            "dd bs=1 count=1 of=/dev/null 2>/dev/null; exec 0<&-; sleep 0.1; printf x",
+        ),
+    ] {
+        success(
+            &format!(
+                r#"items [()] |> flat_map {{ _ => seq.produce {{
+  acquire: {{ () => () }},
+  step: {{ state => some [encode_utf8 "x", state] }},
+  release: {{ _ reason => print (match reason of {{ seq.CloseReason.Cutoff => "cutoff", _ => "unexpected" }}) }}
+}} }} {limit} |> through (plan {{ ^sh -c "{command}" }}) |> collect_bytes |> decode_utf8 |> print"#
+            ),
+            b"cutoff\nx\n",
+        );
+    }
 }
 
 #[test]

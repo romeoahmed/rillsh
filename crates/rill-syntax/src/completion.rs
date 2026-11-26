@@ -200,27 +200,6 @@ impl Query {
         names
     }
 }
-fn pattern_names(pattern: &crate::ast::Pattern, names: &mut Vec<String>) {
-    use crate::ast::{Pattern, Rest};
-    let mut pending = vec![pattern];
-    while let Some(pattern) = pending.pop() {
-        match pattern {
-            Pattern::Bind(name) => names.push(name.clone()),
-            Pattern::List(items, rest) => {
-                pending.extend(items);
-                names.extend(rest.iter().cloned());
-            }
-            Pattern::Record(fields, rest) => {
-                pending.extend(fields.iter().map(|(_, pattern)| pattern));
-                if let Rest::Bind(name) = rest {
-                    names.push(name.clone());
-                }
-            }
-            Pattern::Constructor(_, Some(pattern)) => pending.push(pattern),
-            _ => {}
-        }
-    }
-}
 fn local_statements(
     module: &crate::ast::Module,
     statements: &[crate::ast::Statement],
@@ -232,7 +211,7 @@ fn local_statements(
         match statement {
             Statement::Let(pattern, value) => {
                 if module.expression(*value).span.end <= cursor {
-                    pattern_names(pattern, names);
+                    pattern.visit_bindings(&mut |name| names.push(name.to_owned()));
                 } else {
                     local_expression(module, *value, cursor, names);
                     break;
@@ -257,7 +236,7 @@ fn local_statements(
                     .find(|function| module.expression(function.body).span.contains(&cursor))
                 {
                     for parameter in &function.parameters {
-                        pattern_names(parameter, names);
+                        parameter.visit_bindings(&mut |name| names.push(name.to_owned()));
                     }
                     local_expression(module, function.body, cursor, names);
                     break;
@@ -302,7 +281,7 @@ fn local_expression(
         } => {
             names.extend(name.iter().cloned());
             for parameter in parameters {
-                pattern_names(parameter, names);
+                parameter.visit_bindings(&mut |name| names.push(name.to_owned()));
             }
             local_expression(module, *body, cursor, names);
         }
@@ -314,7 +293,8 @@ fn local_expression(
                         .guard
                         .is_some_and(|guard| module.expression(guard).span.contains(&cursor))
                 {
-                    pattern_names(&arm.pattern, names);
+                    arm.pattern
+                        .visit_bindings(&mut |name| names.push(name.to_owned()));
                     if let Some(guard) = arm.guard {
                         local_expression(module, guard, cursor, names);
                     }

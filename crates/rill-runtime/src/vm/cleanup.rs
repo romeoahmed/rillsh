@@ -329,8 +329,7 @@ impl<'gc> Vm<'gc> {
             }
             let raised = self.raised.take();
             if let Some(primary) = &mut cleanup.error {
-                primary.notes.push(error.to_string());
-                primary.notes.extend(error.notes);
+                primary.attach(error);
             } else {
                 cleanup.error = Some(error);
                 cleanup.raised = raised;
@@ -415,8 +414,7 @@ impl<'gc> Vm<'gc> {
             {
                 let mut error = error;
                 if let Some(previous) = cleanup.error.take() {
-                    error.notes.push(previous.to_string());
-                    error.notes.extend(previous.notes);
+                    error.attach(previous);
                 }
                 cleanup.error = Some(error);
                 cleanup.raised = None;
@@ -511,8 +509,7 @@ impl<'gc> Finalizer<'gc> {
             let error = state.error.take().filter(|error| !error.is_exit());
             if let Some(mut primary) = state.retained_error.take() {
                 if let Some(error) = error {
-                    primary.notes.push(error.to_string());
-                    primary.notes.extend(error.notes);
+                    primary.attach(error);
                 }
                 return Err(primary);
             }

@@ -51,8 +51,9 @@ Sampled debt checks can yield early, including inside allocating collection and 
 decode loops. These weights are neither heap limits nor pause-time guarantees.
 
 Lists use shared contiguous storage and suffix views. IndexMap preserves record field
-order. Nominal construction indexes declared keys; record-rest matching marks selected
-positions and copies unmatched fields. Equality ignores record order, preserves nominal
+order. Nominal patterns look up field names in the constructor's ordered index. Construction
+shares an immutable record when its keys already follow declaration order. Record-rest matching
+marks selected positions and copies unmatched fields. Equality ignores record order, preserves nominal
 identity and checks hidden noncomparable leaves before mismatch shortcuts. Its traced
 work state batches edges and scalar buffers; union-find avoids repeatedly unfolding
 shared graphs.

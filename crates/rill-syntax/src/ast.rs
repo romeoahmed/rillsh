@@ -135,6 +135,37 @@ pub enum Pattern {
     Constructor(Vec<String>, Option<Box<Self>>),
 }
 
+impl Pattern {
+    /// Visit binding names in pattern order, including named rest patterns.
+    pub fn visit_bindings<'a>(&'a self, visit: &mut impl FnMut(&'a str)) {
+        match self {
+            Self::Bind(name) => visit(name),
+            Self::List(items, rest) => {
+                for item in items {
+                    item.visit_bindings(visit);
+                }
+                if let Some(name) = rest
+                    && name != "_"
+                {
+                    visit(name);
+                }
+            }
+            Self::Record(fields, rest) => {
+                for (_, pattern) in fields {
+                    pattern.visit_bindings(visit);
+                }
+                if let Rest::Bind(name) = rest
+                    && name != "_"
+                {
+                    visit(name);
+                }
+            }
+            Self::Constructor(_, Some(payload)) => payload.visit_bindings(visit),
+            Self::Ignore | Self::Literal(_) | Self::Constructor(_, None) => {}
+        }
+    }
+}
+
 /// Closed shape, ignored surplus fields, or a binding for the surplus record.
 #[derive(Clone, Debug)]
 pub enum Rest {

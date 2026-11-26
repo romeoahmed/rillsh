@@ -95,7 +95,7 @@ impl Operation {
             }
         }
     }
-    async fn cancel(self, jobs: &mut super::jobs::Jobs) -> io::Result<()> {
+    async fn cancel(self, jobs: &mut super::jobs::Jobs) -> Result<(), SourceError> {
         match self {
             Self::Control {
                 id,
@@ -116,8 +116,9 @@ impl Operation {
                 Ok(())
             }
             Self::Ready(result) => result.map(drop),
-            Self::Settled(result) => result.map(drop).map_err(io::Error::other),
+            Self::Settled(result) => return result.map(drop),
         }
+        .map_err(SourceError::from)
     }
 }
 impl Operations {
@@ -244,8 +245,7 @@ impl Operations {
         terminal: Option<&rill_system::terminal::Terminal>,
         jobs: &mut super::jobs::Jobs,
     ) -> Result<(), SourceError> {
-        let mut primary = None;
-        let mut notes = Vec::new();
+        let mut errors = Vec::new();
         let foreground = self
             .foreground
             .front()
@@ -255,29 +255,16 @@ impl Operations {
             if let Some(operation) = self.entries.remove(key)
                 && let Err(error) = operation.cancel(jobs).await
             {
-                if primary.is_none() {
-                    primary = Some(error);
-                } else {
-                    notes.push(error.to_string());
-                }
+                errors.push(error);
             }
         }
         if foreground
             && let Some(terminal) = terminal
             && let Err(error) = terminal.restore()
         {
-            if primary.is_none() {
-                primary = Some(error);
-            } else {
-                notes.push(error.to_string());
-            }
+            errors.push(error.into());
         }
-        primary.map_or(Ok(()), |error| {
-            Err(SourceError::Cleanup {
-                primary: Box::new(error.into()),
-                notes,
-            })
-        })
+        SourceError::combine(errors)
     }
     pub async fn close_all(
         &mut self,
@@ -386,13 +373,8 @@ impl Session {
         let glob = matches!(&operation, Operation::Glob(_));
         let result = async {
             if let Err(error) = result {
-                return Err(match operation.cancel(&mut self.jobs).await {
-                    Ok(()) => error.into(),
-                    Err(cleanup) => SourceError::Cleanup {
-                        primary: Box::new(error.into()),
-                        notes: vec![cleanup.to_string()],
-                    },
-                });
+                let cleanup = operation.cancel(&mut self.jobs).await;
+                return Err(SourceError::from(error).with_cleanup(cleanup.err()));
             }
             match operation {
                 Operation::Settled(result) => result,
@@ -625,14 +607,7 @@ impl Session {
             .close(&keys, self.terminal.as_ref(), &mut self.jobs)
             .await;
         let sources = self.sources.close_many(keys).await;
-        match (operations, sources) {
-            (Ok(()), Ok(())) => Ok(Response::Unit),
-            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error.into()),
-            (Err(primary), Err(cleanup)) => {
-                let mut error = Error::from(primary);
-                error.notes.push(cleanup.to_string());
-                Err(error)
-            }
-        }
+        SourceError::combine([operations.err(), sources.err()].into_iter().flatten())?;
+        Ok(Response::Unit)
     }
 }

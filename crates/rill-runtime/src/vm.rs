@@ -405,7 +405,7 @@ impl<'gc> Vm<'gc> {
             Instruction::Functions(codes) => self.functions(mc, codes)?,
             Instruction::Struct(name, fields) => {
                 self.reserve_nominal(name)?;
-                let value = constructor(mc, name.clone(), fields.clone());
+                let value = constructor(mc, name.clone(), fields);
                 self.scope().insert(name, value);
             }
             Instruction::Enum(name, cases) => self.declare_enum(mc, name, cases)?,
@@ -597,7 +597,7 @@ impl<'gc> Vm<'gc> {
         let fields = cases
             .iter()
             .map(|(case, fields)| {
-                let value = constructor(mc, format!("{name}.{case}"), fields.clone());
+                let value = constructor(mc, format!("{name}.{case}"), fields);
                 (case.clone(), value)
             })
             .collect();
@@ -1585,8 +1585,14 @@ fn boolean(value: Value<'_>) -> Result<bool, Error> {
     }
 }
 
-fn constructor<'gc>(mc: &Mutation<'gc>, name: String, fields: Vec<String>) -> Value<'gc> {
-    let descriptor = Gc::new(mc, Descriptor { name, fields });
+fn constructor<'gc>(mc: &Mutation<'gc>, name: String, fields: &[String]) -> Value<'gc> {
+    let descriptor = Gc::new(
+        mc,
+        Descriptor {
+            name,
+            fields: fields.iter().cloned().collect(),
+        },
+    );
     if descriptor.fields.is_empty() {
         Value::Adt(Gc::new(
             mc,
@@ -1629,28 +1635,21 @@ fn construct<'gc>(
             "a constructor requires an anonymous Record",
         ));
     };
-    if fields.len() != descriptor.fields.len()
-        || descriptor
-            .fields
-            .iter()
-            .any(|name| !fields.contains_key(name))
-    {
-        return Err(Error::type_error(
-            "constructor fields do not match the declared shape",
-        ));
+    let wrong_shape = || Error::type_error("constructor fields do not match the declared shape");
+    if fields.len() != descriptor.fields.len() {
+        return Err(wrong_shape());
     }
-    let fields = descriptor
-        .fields
-        .iter()
-        .map(|name| (name.clone(), fields[name]))
-        .collect();
-    Ok(Value::Adt(Gc::new(
-        mc,
-        Adt {
-            descriptor,
-            fields: crate::heap::record(mc, fields),
-        },
-    )))
+    let fields = if descriptor.fields.iter().eq(fields.keys()) {
+        fields
+    } else {
+        let mut ordered = crate::value::Record::with_capacity(fields.len());
+        for name in &descriptor.fields {
+            let value = fields.get(name).ok_or_else(wrong_shape)?;
+            ordered.insert(name.clone(), *value);
+        }
+        crate::heap::record(mc, ordered)
+    };
+    Ok(Value::Adt(Gc::new(mc, Adt { descriptor, fields })))
 }
 
 fn descriptor(value: Value<'_>) -> Result<Gc<'_, Descriptor>, Error> {

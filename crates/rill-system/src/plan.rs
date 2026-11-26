@@ -15,6 +15,31 @@ pub struct Stage {
     pub environment: BTreeMap<CString, Option<CString>>,
     pub accepted_codes: Vec<u8>,
 }
+impl Stage {
+    /// Whether stdin still reads from the endpoint supplied at launch.
+    #[must_use]
+    pub fn uses_input(&self) -> bool {
+        !self
+            .redirects
+            .iter()
+            .any(|r| matches!(r, Redirect::Read(_)))
+    }
+
+    /// Whether stdout still writes to the endpoint supplied at launch.
+    #[must_use]
+    pub fn uses_output(&self) -> bool {
+        !self.redirects.iter().any(|r| {
+            matches!(
+                r,
+                Redirect::Write {
+                    stream: Output::Stdout,
+                    ..
+                }
+            )
+        })
+    }
+}
+
 impl Default for Stage {
     fn default() -> Self {
         Self {

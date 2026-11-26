@@ -161,7 +161,7 @@ impl Session {
     pub async fn evaluate(
         &mut self,
         module: &rill_syntax::ast::Module,
-        directory: Option<&std::path::Path>,
+        directory: Option<rill_system::source::Directory>,
         display: bool,
     ) -> Result<(), Error> {
         let result = match self.drive(module, directory, display).await {
@@ -189,14 +189,17 @@ impl Session {
     async fn drive(
         &mut self,
         module: &rill_syntax::ast::Module,
-        directory: Option<&std::path::Path>,
+        directory: Option<rill_system::source::Directory>,
         display: bool,
     ) -> Result<(), Error> {
         self.interrupted = false;
-        let directory = rill_system::source::Directory::relative(
-            &self.snapshot.cwd,
-            directory.unwrap_or_else(|| std::path::Path::new(".")),
-        )?;
+        let directory = match directory {
+            Some(directory) => directory,
+            None => rill_system::source::Directory::relative(
+                &self.snapshot.cwd,
+                std::path::Path::new("."),
+            )?,
+        };
         if display {
             self.engine.begin_interactive_at(module, directory)?;
         } else {
@@ -410,12 +413,10 @@ impl Session {
     fn check_input_lease(&self, plan: &Plan, capture: bool) -> Result<(), Error> {
         if !capture
             && self.stdin_leased()
-            && plan.stages.first().is_some_and(|stage| {
-                !stage
-                    .redirects
-                    .iter()
-                    .any(|redirect| matches!(redirect, rill_system::plan::Redirect::Read(_)))
-            })
+            && plan
+                .stages
+                .first()
+                .is_some_and(rill_system::plan::Stage::uses_input)
         {
             return Err(Error::new(
                 "ResourceBusy",

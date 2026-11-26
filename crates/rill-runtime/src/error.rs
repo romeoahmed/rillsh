@@ -41,6 +41,25 @@ impl Error {
             control: None,
         }
     }
+    /// Attach a secondary failure and preserve its existing diagnostic notes.
+    pub fn attach(&mut self, error: Self) {
+        self.notes.push(error.to_string());
+        self.notes.extend(error.notes);
+    }
+    /// Preserve the first failure and attach all later failures in observation order.
+    ///
+    /// # Errors
+    /// Returns the combined diagnostic if any operation failed.
+    pub fn combine(errors: impl IntoIterator<Item = Self>) -> Result<(), Self> {
+        let mut errors = errors.into_iter();
+        let Some(mut primary) = errors.next() else {
+            return Ok(());
+        };
+        for error in errors {
+            primary.attach(error);
+        }
+        Err(primary)
+    }
     /// Host cancellation cannot be manufactured by raising a similarly named language error.
     #[must_use]
     pub fn cancelled(message: impl Into<String>) -> Self {

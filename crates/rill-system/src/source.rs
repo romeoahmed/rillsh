@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io::{self, Read},
     os::fd::AsFd,
-    os::unix::fs::MetadataExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -83,17 +83,15 @@ impl Directory {
     /// # Errors
     /// Rejects non-regular files and reports path lookup or descriptor errors.
     pub fn source(&self, path: &Path) -> io::Result<SourceFile> {
-        let name = path.file_name().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "source path must name a regular file",
-            )
-        })?;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let directory = self.at(parent)?;
+        // Path components normalize trailing slashes and dots, which require a directory.
+        let bytes = path.as_os_str().as_bytes();
+        let split = bytes.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1);
+        let (parent, name) = bytes.split_at(split);
+        let directory = if parent.is_empty() {
+            self.try_clone()?
+        } else {
+            self.at(Path::new(std::ffi::OsStr::from_bytes(parent)))?
+        };
         let file: File = openat(
             &directory.0,
             name,

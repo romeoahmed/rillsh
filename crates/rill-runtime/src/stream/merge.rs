@@ -218,6 +218,14 @@ impl<'gc> Merge<'gc> {
                         unreachable!("single-item consumer")
                     };
                     branch.ended = values.as_slice().is_empty();
+                    if branch.ended
+                        && matches!(
+                            *branch.task.source.borrow(),
+                            Some(super::Source::Feed { .. })
+                        )
+                    {
+                        *branch.task.source.borrow_mut(mc) = Some(super::Source::Empty);
+                    }
                     if branch.ended && self.stop_at == Some(index) {
                         return Ok(Step::Done(value));
                     }

@@ -1,7 +1,7 @@
 //! Compile expressions once, preserving staged unary calls and effect order.
 use crate::code::{Capture, Code, FunctionCode, Instruction, Reference, Source};
 use rill_syntax::{
-    ast::{Arm, Binary, ExprId, ExprKind, Literal, Module, Pattern, Rest, Statement, Unary},
+    ast::{Arm, Binary, ExprId, ExprKind, Literal, Module, Pattern, Statement, Unary},
     token::Span,
 };
 use std::{collections::BTreeSet, rc::Rc};
@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, rc::Rc};
 struct Compiler<'a> {
     module: &'a Module,
     code: Code,
-    bound: Vec<(usize, BTreeSet<String>)>,
+    scopes: Vec<usize>,
     capture: bool,
     free: BTreeSet<String>,
     constants: indexmap::IndexSet<Literal>,
@@ -52,7 +52,7 @@ impl<'a> Compiler<'a> {
                 layouts: vec![Rc::new(indexmap::IndexSet::new())],
                 context: None,
             },
-            bound: vec![(0, BTreeSet::new())],
+            scopes: vec![0],
             capture: false,
             free: BTreeSet::new(),
             constants: indexmap::IndexSet::new(),
@@ -72,11 +72,8 @@ impl<'a> Compiler<'a> {
         offset
     }
     fn reference(&mut self, name: &str) -> Reference {
-        for (scope, (layout, names)) in self.bound.iter().enumerate().rev() {
-            if names.contains(name) {
-                let slot = self.code.layouts[*layout]
-                    .get_index_of(name)
-                    .expect("bound slot");
+        for (scope, &layout) in self.scopes.iter().enumerate().rev() {
+            if let Some(slot) = self.code.layouts[layout].get_index_of(name) {
                 return Reference::Local { scope, slot };
             }
         }
@@ -88,17 +85,17 @@ impl<'a> Compiler<'a> {
             Reference::Global(name.into())
         }
     }
+    fn bind_name(&mut self, name: &str) {
+        let layout = *self.scopes.last().expect("compiler lexical scope");
+        Rc::make_mut(&mut self.code.layouts[layout]).insert(name.into());
+    }
     fn binding(&mut self, pattern: &Pattern) {
-        let mut names = Vec::new();
-        bindings(pattern, &mut names);
-        let (layout, bound) = self.bound.last_mut().expect("compiler lexical scope");
-        Rc::make_mut(&mut self.code.layouts[*layout]).extend(names.iter().cloned());
-        bound.extend(names);
+        pattern.visit_bindings(&mut |name| self.bind_name(name));
     }
     fn enter(&mut self, span: Span) {
         let layout = self.code.layouts.len();
         self.code.layouts.push(Rc::new(indexmap::IndexSet::new()));
-        self.bound.push((layout, BTreeSet::new()));
+        self.scopes.push(layout);
         self.emit(Instruction::Enter(layout), span);
     }
     fn block(&mut self, statements: &[Statement], tail: bool) {
@@ -127,7 +124,7 @@ impl<'a> Compiler<'a> {
             }
             Statement::Functions(functions) => {
                 for f in functions {
-                    self.binding(&Pattern::Bind(f.name.clone()));
+                    self.bind_name(&f.name);
                 }
                 let codes = functions
                     .iter()
@@ -144,17 +141,17 @@ impl<'a> Compiler<'a> {
                 self.constant(Literal::Unit, 0..0);
             }
             Statement::Struct(name, fields) => {
-                self.binding(&Pattern::Bind(name.clone()));
+                self.bind_name(name);
                 self.emit(Instruction::Struct(name.clone(), fields.clone()), 0..0);
                 self.constant(Literal::Unit, 0..0);
             }
             Statement::Enum(name, cases) => {
-                self.binding(&Pattern::Bind(name.clone()));
+                self.bind_name(name);
                 self.emit(Instruction::Enum(name.clone(), cases.clone()), 0..0);
                 self.constant(Literal::Unit, 0..0);
             }
             Statement::Import { path, name } => {
-                self.binding(&Pattern::Bind(name.clone()));
+                self.bind_name(name);
                 self.emit(
                     Instruction::Import {
                         path: path.clone(),
@@ -187,7 +184,7 @@ impl<'a> Compiler<'a> {
         let mut compiler = Self::new(self.module, Rc::clone(&self.code.source));
         compiler.capture = true;
         if let Some(name) = &name {
-            compiler.binding(&Pattern::Bind(name.clone()));
+            compiler.bind_name(name);
         }
         for pattern in parameters {
             compiler.pattern_references(pattern);
@@ -315,7 +312,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Block(statements) => {
                 self.enter(span.clone());
                 self.block(statements, tail);
-                self.bound.pop();
+                self.scopes.pop();
                 self.emit(Instruction::Leave, span);
             }
             ExprKind::Closure {
@@ -384,7 +381,7 @@ impl<'a> Compiler<'a> {
                 self.code.instructions[guard].0 = Instruction::Branch(failure);
             }
             self.emit(Instruction::Leave, span.clone());
-            self.bound.pop();
+            self.scopes.pop();
         }
         self.emit(Instruction::NoMatch, span);
         for end in ends {
@@ -419,33 +416,5 @@ impl<'a> Compiler<'a> {
                 self.emit(Instruction::Binary(op), span);
             }
         }
-    }
-}
-
-fn bindings(pattern: &Pattern, names: &mut Vec<String>) {
-    match pattern {
-        Pattern::Bind(name) => names.push(name.clone()),
-        Pattern::List(items, rest) => {
-            for item in items {
-                bindings(item, names);
-            }
-            if let Some(name) = rest
-                && name != "_"
-            {
-                names.push(name.clone());
-            }
-        }
-        Pattern::Record(fields, rest) => {
-            for (_, pattern) in fields {
-                bindings(pattern, names);
-            }
-            if let Rest::Bind(name) = rest
-                && name != "_"
-            {
-                names.push(name.clone());
-            }
-        }
-        Pattern::Constructor(_, Some(pattern)) => bindings(pattern, names),
-        _ => {}
     }
 }

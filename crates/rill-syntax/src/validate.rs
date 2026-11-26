@@ -166,7 +166,13 @@ fn validate_literal(literal: &Literal, negated: bool) -> Result<(), String> {
     match literal {
         Literal::Integer(text) => {
             let text = text.replace('_', "");
-            if text.parse::<i64>().is_err() && !(negated && text == "9223372036854775808") {
+            let valid = if negated {
+                text.parse::<u64>()
+                    .is_ok_and(|n| n <= i64::MIN.unsigned_abs())
+            } else {
+                text.parse::<i64>().is_ok()
+            };
+            if !valid {
                 return Err("integer literal is outside signed 64-bit range".into());
             }
         }

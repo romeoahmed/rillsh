@@ -162,11 +162,14 @@ impl Terminal {
         Ok(())
     }
     fn wait_for_exit(&mut self) -> io::Result<()> {
+        self.wait_for_exit_code(0)
+    }
+    fn wait_for_exit_code(&mut self, code: i32) -> io::Result<()> {
         self.slave.take();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(status) = self.child.try_wait()? {
-                assert!(status.success());
+                assert_eq!(status.code(), Some(code));
                 break;
             }
             let timeout = deadline
@@ -186,7 +189,7 @@ impl Terminal {
             let mut bytes = [0; 4096];
             match read(self.master.as_ref().unwrap(), &mut bytes) {
                 Ok(0) | Err(Errno::IO) => {
-                    assert!(self.child.wait()?.success());
+                    assert_eq!(self.child.wait()?.code(), Some(code));
                     break;
                 }
                 Ok(count) => {
@@ -1336,6 +1339,35 @@ fn stopped_foreground_modes_are_saved_and_restored_separately_from_the_shell() -
     })?;
     terminal.send(b"20 + 22\r")?;
     terminal.until(|s| s.contents().lines().any(|line| line == "42"))?;
+    Ok(())
+}
+
+#[test]
+fn force_exit_reports_release_failures_from_each_parked_evaluation() -> io::Result<()> {
+    let mut terminal = Terminal::configured(|home, command, _| {
+        command.stderr(std::fs::File::create(home.join("diagnostics"))?);
+        Ok(())
+    })?;
+    terminal.until(|s| s.contents().trim_end().ends_with("rill>"))?;
+    for (index, label) in ["first", "second"].into_iter().enumerate() {
+        terminal.send(format!(
+            r#"seq.produce {{ acquire: {{ () => stream (plan {{ ^sh -c 'kill -STOP $$' }}) }}, step: {{ source => do {{ collect_bytes source; Option.None }} }}, release: {{ _ _ => raise (error "ReleaseFailure" "{label}") }} }} |> collect"#
+        ).as_bytes())?;
+        terminal.send(b"\r")?;
+        let stopped = format!("[job {}] stopped", index + 1);
+        terminal.until(|s| {
+            s.contents().contains(&stopped) && s.contents().trim_end().ends_with("rill>")
+        })?;
+    }
+    terminal.send(b"exit_force 0\r")?;
+    terminal.wait_for_exit_code(1)?;
+    let diagnostics = std::fs::read_to_string(terminal.home.path().join("diagnostics"))?;
+    for label in ["first", "second"] {
+        assert!(
+            diagnostics.contains(&format!("ReleaseFailure: {label}")),
+            "{diagnostics}"
+        );
+    }
     Ok(())
 }
 

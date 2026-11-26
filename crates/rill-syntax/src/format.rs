@@ -1,8 +1,5 @@
 //! Conservative source formatting preserves tokens, comments and literal contents.
-use crate::{
-    Diagnostic, parse,
-    token::{Kind, highlight_tokens},
-};
+use crate::{Diagnostic, parser::parse_with_tokens, token::Kind};
 
 /// Normalize structural indentation and trailing horizontal whitespace.
 /// Multiline strings are copied verbatim, including their leading whitespace.
@@ -10,8 +7,7 @@ use crate::{
 /// # Errors
 /// Returns syntax diagnostics without producing a partial formatted program.
 pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
-    parse("<format>", source)?;
-    let tokens = highlight_tokens(source);
+    let (_, tokens) = parse_with_tokens("<format>", source)?;
     let mut result = String::with_capacity(source.len());
     let mut depth = 0_usize;
     let mut offset = 0;
@@ -23,29 +19,36 @@ pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
             token_index += 1;
         }
         let current = &tokens[first..token_index];
-        let literal = tokens[..first]
+        // Only a quoted token can cross a line boundary. Its two ends may be
+        // on different lines, each with exterior whitespace on the other side.
+        let starts_in_string = tokens[..first].last().is_some_and(|t| t.span.end > offset);
+        let ends_in_string = tokens[..token_index]
             .last()
-            .is_some_and(|token| matches!(token.kind, Kind::String(_)) && token.span.end > offset)
-            || current
-                .iter()
-                .any(|token| matches!(token.kind, Kind::String(_)) && token.span.end > end);
-        if literal {
-            result.push_str(line);
+            .is_some_and(|t| t.span.end > end);
+        let text = if ends_in_string {
+            line
         } else {
-            let text = line.trim_matches([' ', '\t', '\r', '\n']);
-            let closing = current
-                .iter()
-                .take_while(|token| {
-                    matches!(
-                        token.kind,
-                        Kind::CloseBrace | Kind::CloseList | Kind::CloseParen
-                    )
-                })
-                .count();
+            line.trim_end_matches([' ', '\t', '\r', '\n'])
+        };
+        if starts_in_string {
+            result.push_str(text);
+        } else {
+            let text = text.trim_start_matches([' ', '\t', '\r']);
             if !text.is_empty() {
-                result.push_str(&"  ".repeat(depth - closing));
+                let closing = current
+                    .iter()
+                    .take_while(|token| {
+                        matches!(
+                            token.kind,
+                            Kind::CloseBrace | Kind::CloseList | Kind::CloseParen
+                        )
+                    })
+                    .count();
+                result.extend(std::iter::repeat_n(' ', 2 * (depth - closing)));
                 result.push_str(text);
             }
+        }
+        if !ends_in_string {
             result.push('\n');
         }
         for token in current {
@@ -65,13 +68,21 @@ pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::token::lex;
+    use crate::{parse, token::lex};
     #[test]
     fn formatting_keeps_comments_and_statement_boundaries() {
         let source = "do {\n\t# explain\n let x = [\n 1,\n2\n ]\nx\n}\n# final";
         assert_eq!(
             format(source).unwrap(),
             "do {\n  # explain\n  let x = [\n    1,\n    2\n  ]\n  x\n}\n# final\n"
+        );
+    }
+    #[test]
+    fn multiline_strings_preserve_only_their_interior_whitespace() {
+        let source = "do {\n   let x = 'one \r\n  two' + 'three  \n  four'    \n x\n}";
+        assert_eq!(
+            format(source).unwrap(),
+            "do {\n  let x = 'one \r\n  two' + 'three  \n  four'\n  x\n}\n"
         );
     }
     #[test]

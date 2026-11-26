@@ -38,14 +38,14 @@ impl Writers {
         }
         Ok(())
     }
-    pub async fn finish(&mut self) -> io::Result<()> {
-        let mut result = Ok(());
+    pub async fn finish(&mut self) -> Result<(), Error> {
+        let mut errors = Vec::new();
         for mut writer in std::mem::take(&mut self.0).into_iter().flatten() {
             if let Err(error) = writer.finish().await {
-                result = result.and(Err(error));
+                errors.push(error);
             }
         }
-        result
+        Error::combine(errors.iter().map(Error::from_io))
     }
 }
 impl Session {

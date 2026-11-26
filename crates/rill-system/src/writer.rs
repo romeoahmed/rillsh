@@ -3,7 +3,7 @@
 //! One frame is outstanding at a time. Its acknowledgement follows the actual write,
 //! so cancellation can reap the helper and suspension never repeats a written prefix.
 use crate::{
-    job::{Job, LaunchMode, Snapshot, State, read_chunk},
+    job::{Job, LaunchMode, Snapshot, State},
     output::Output,
     plan::{Plan, Stage},
 };
@@ -20,7 +20,8 @@ pub struct Writer {
 struct Frame {
     bytes: bytes::Bytes,
     sent: usize,
-    acknowledgement: Vec<u8>,
+    acknowledgement: [u8; size_of::<i32>()],
+    received: usize,
 }
 impl Writer {
     /// Prepare one reusable helper. The helper inherits only the selected output.
@@ -67,7 +68,8 @@ impl Writer {
         self.frame = Some(Frame {
             bytes,
             sent: 0,
-            acknowledgement: Vec::new(),
+            acknowledgement: [0; size_of::<i32>()],
+            received: 0,
         });
         Ok(())
     }
@@ -98,21 +100,22 @@ impl Writer {
             input.enqueue(frame.bytes.slice(frame.sent..end))?;
             frame.sent = end;
         }
-        while frame.acknowledgement.len() < size_of::<i32>() {
-            let bytes =
-                read_chunk(self.job.stdout.as_ref().ok_or(io::ErrorKind::BrokenPipe)?).await?;
-            if bytes.is_empty() {
+        let reply = self.job.stdout.as_ref().ok_or(io::ErrorKind::BrokenPipe)?;
+        while frame.received < frame.acknowledgement.len() {
+            let remaining = &mut frame.acknowledgement[frame.received..];
+            let count = reply
+                .async_io(tokio::io::Interest::READABLE, |fd| {
+                    Ok(rustix::io::retry_on_intr(|| {
+                        rustix::io::read(fd, &mut *remaining)
+                    })?)
+                })
+                .await?;
+            if count == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            frame.acknowledgement.extend(bytes);
+            frame.received += count;
         }
-        let code = i32::from_le_bytes(
-            frame
-                .acknowledgement
-                .as_slice()
-                .try_into()
-                .map_err(|_| io::Error::other("invalid output acknowledgement"))?,
-        );
+        let code = i32::from_le_bytes(frame.acknowledgement);
         self.frame = None;
         if code == 0 {
             Ok(())

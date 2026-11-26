@@ -240,6 +240,36 @@ fn constructors(c: &mut Criterion) {
                 BatchSize::LargeInput,
             );
         });
+        let pattern = names
+            .iter()
+            .rev()
+            .map(|name| format!("{name}: _"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let row = parse("row", "let row = Row fields").unwrap();
+        let matching = parse(
+            "matching",
+            &format!("match row of {{ Row {{{pattern}}} => true }}"),
+        )
+        .unwrap();
+        c.bench_function(&format!("match/nominal-fields/{width}"), |b| {
+            b.iter_batched_ref(
+                || {
+                    let mut engine = Engine::default();
+                    for module in [&declaration, &row] {
+                        engine.begin(module).unwrap();
+                        finish(&mut engine);
+                    }
+                    engine.begin(&matching).unwrap();
+                    engine
+                },
+                |engine| {
+                    finish(engine);
+                    assert!(engine.inspect(|value| matches!(value, Value::Bool(true))));
+                },
+                BatchSize::LargeInput,
+            );
+        });
     }
 }
 

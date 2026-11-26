@@ -145,19 +145,12 @@ impl ProcessSource {
             if observed[index].is_some() {
                 return false;
             }
-            let output_connected = !self.plan.stages[index].redirects.iter().any(|redirect| {
-                matches!(
-                    redirect,
-                    crate::plan::Redirect::Write {
-                        stream: crate::plan::Output::Stdout,
-                        ..
-                    }
-                )
-            }) && (index + 1 == self.plan.stages.len()
-                || !self.plan.stages[index + 1]
-                    .redirects
-                    .iter()
-                    .any(|redirect| matches!(redirect, crate::plan::Redirect::Read(_))));
+            let output_connected = self.plan.stages[index].uses_output()
+                && self
+                    .plan
+                    .stages
+                    .get(index + 1)
+                    .is_none_or(crate::plan::Stage::uses_input);
             self.job.cleanup_termination(index)
                 || (output_connected && crate::job::is_sigpipe(terminations[index]))
         });

@@ -166,8 +166,10 @@ fn parameter_failure_precedes_evaluation_of_later_arguments() {
 #[test]
 fn signed_boundary_and_immutable_updates() {
     let mut engine = Engine::default();
-    execute(&mut engine, "-9223372036854775808");
-    assert_eq!(integer(&engine), i64::MIN);
+    for source in ["-9223372036854775808", "-00_9223372036854775808"] {
+        execute(&mut engine, source);
+        assert_eq!(integer(&engine), i64::MIN);
+    }
     execute(
         &mut engine,
         "let base = {x: 1, y: 2}; let updated = base with {x: 40}; base.x + updated.x + 1",

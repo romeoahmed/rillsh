@@ -1,7 +1,7 @@
 //! Exit policy preserves actual terminations while classifying connected-pipe cutoff.
 use crate::{
     job::{Termination, is_sigpipe},
-    plan::{Plan, Redirect},
+    plan::Plan,
 };
 
 pub struct Policy {
@@ -26,19 +26,8 @@ pub fn classify_cutoff(
     for (index, (stage, termination)) in plan.stages.iter().zip(terminations).enumerate().rev() {
         let accepted = matches!(termination, Termination::Exited(code) if u8::try_from(*code).is_ok_and(|code| stage.accepted_codes.contains(&code)));
         let connected = index + 1 < plan.stages.len()
-            && !stage.redirects.iter().any(|r| {
-                matches!(
-                    r,
-                    Redirect::Write {
-                        stream: crate::plan::Output::Stdout,
-                        ..
-                    }
-                )
-            })
-            && !plan.stages[index + 1]
-                .redirects
-                .iter()
-                .any(|r| matches!(r, Redirect::Read(_)));
+            && stage.uses_output()
+            && plan.stages[index + 1].uses_input();
         policy.cutoff[index] = policy.failure.is_none()
             && (expected(index) || (connected && is_sigpipe(*termination)));
         if !accepted && !policy.cutoff[index] && policy.failure.is_none() {

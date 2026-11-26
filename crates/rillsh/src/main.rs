@@ -5,6 +5,7 @@ use diagnostic::{render as diagnostic, report as report_error};
 mod session;
 use clap::{Parser, ValueEnum};
 use rill_editor::profile::ColorChoice;
+use rill_system::source::Directory;
 use std::{
     ffi::OsString,
     io::{self, IsTerminal},
@@ -176,7 +177,11 @@ async fn run(options: Options) -> u8 {
         }
         return code;
     }
-    let (name, source) = input.expect("noninteractive source is loaded before signal registration");
+    let Source {
+        name,
+        text: source,
+        directory,
+    } = input.expect("noninteractive source is loaded before signal registration");
     let module = match rill_syntax::parse(&name, &source) {
         Ok(module) => module,
         Err(errors) => {
@@ -193,14 +198,7 @@ async fn run(options: Options) -> u8 {
             return 2;
         }
     };
-    let code = match session
-        .evaluate(
-            &module,
-            options.file.as_deref().and_then(std::path::Path::parent),
-            false,
-        )
-        .await
-    {
+    let code = match session.evaluate(&module, directory, false).await {
         Ok(()) => session.exit.unwrap_or(0),
         Err(error) => {
             report_error(
@@ -224,7 +222,9 @@ async fn run(options: Options) -> u8 {
     code
 }
 fn inspect_source(options: &Options) -> u8 {
-    let (name, source) = match source(options) {
+    let Source {
+        name, text: source, ..
+    } = match source(options) {
         Ok(input) => input,
         Err(error) => {
             diagnostic::message(error);
@@ -263,20 +263,37 @@ fn inspect_source(options: &Options) -> u8 {
         }
     }
 }
-fn source(options: &Options) -> io::Result<(String, String)> {
-    if let Some(source) = &options.command {
-        return Ok(("<command>".into(), source.clone()));
-    }
-    if let Some(path) = &options.file {
-        return Ok((path.to_string_lossy().into_owned(), read_source_file(path)?));
-    }
-    rill_system::source::read_utf8(io::stdin(), 16 * 1024 * 1024)
-        .map(|source| ("<stdin>".into(), source))
+struct Source {
+    name: String,
+    text: String,
+    directory: Option<Directory>,
 }
-fn read_source_file(path: &std::path::Path) -> io::Result<String> {
-    rill_system::source::Directory::open(std::path::Path::new("."))?
-        .source(path)?
-        .read(16 * 1024 * 1024)
+
+fn source(options: &Options) -> io::Result<Source> {
+    if let Some(path) = &options.file {
+        return read_source_file(path);
+    }
+    let (name, text) = if let Some(command) = &options.command {
+        ("<command>", command.clone())
+    } else {
+        (
+            "<stdin>",
+            rill_system::source::read_utf8(io::stdin(), 16 * 1024 * 1024)?,
+        )
+    };
+    Ok(Source {
+        name: name.into(),
+        text,
+        directory: None,
+    })
+}
+fn read_source_file(path: &std::path::Path) -> io::Result<Source> {
+    let mut file = Directory::open(std::path::Path::new("."))?.source(path)?;
+    Ok(Source {
+        name: path.to_string_lossy().into_owned(),
+        text: file.read(16 * 1024 * 1024)?,
+        directory: Some(file.directory),
+    })
 }
 #[expect(
     clippy::future_not_send,
@@ -294,11 +311,11 @@ async fn interactive(session: &mut session::Session, options: &Options) -> u8 {
             Ok(source) => {
                 submit(
                     session,
-                    &path.to_string_lossy(),
-                    &source,
+                    &source.name,
+                    &source.text,
                     options.color,
                     false,
-                    path.parent(),
+                    source.directory,
                     None,
                 )
                 .await;
@@ -362,7 +379,7 @@ async fn submit(
     source: &str,
     color: Color,
     display: bool,
-    directory: Option<&std::path::Path>,
+    directory: Option<Directory>,
     parsed: Option<rill_syntax::ast::Module>,
 ) -> (u8, bool) {
     let module = match parsed.map_or_else(|| rill_syntax::parse(name, source), Ok) {
