@@ -51,8 +51,7 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "invalid launch setup protocol")
 }
 
-// The helper is already isolated and cancellable. Opening redirects here preserves
-// source order; no second plan or pathname allocation is needed before exec.
+// Open redirects in the helper so a blocking open can be cancelled before exec.
 pub(super) fn apply(mut arguments: &[CString], cwd: impl AsFd) -> io::Result<&[CString]> {
     fchdir(cwd)?;
     while let Some((tag, rest)) = arguments.split_first() {

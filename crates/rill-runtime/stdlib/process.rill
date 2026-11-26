@@ -13,7 +13,7 @@ fn command executable arguments = __process ["command", executable, arguments]
 ## Connect two plans in pipeline order, preserving each stage's redirects and exit policy.
 fn pipe left right = __process ["pipe", left, right]
 
-## Resolve the directory now and use it when launching each stage of the plan.
+## Save the directory's physical pathname for every stage to open at launch.
 fn with_cwd directory pipeline = __process ["with_cwd", directory, pipeline]
 
 ## Overlay environment variables on every stage without changing session state.
@@ -22,7 +22,7 @@ fn with_env environment pipeline = __process ["with_env", environment, pipeline]
 ## Remove environment names from every stage without changing session state.
 fn without_env names pipeline = __process ["without_env", names, pipeline]
 
-## Append an input redirect to the first stage of a plan.
+## Read the first stage's stdin from the file when the plan runs.
 fn with_stdin file pipeline = __process ["redirect", "stdin", file, pipeline]
 
 ## Redirect the last stage's stdout to a file, truncating it at launch.
@@ -37,7 +37,7 @@ fn with_stderr file pipeline = __process ["redirect", "stderr", file, pipeline]
 ## Append the last stage's stderr to a file at launch.
 fn append_stderr file pipeline = __process ["redirect", "append_stderr", file, pipeline]
 
-## Send the last stage's stderr to the destination stdout has at this point in redirect order.
+## Send the last stage's stderr to its current stdout destination. Later redirects still apply in order.
 fn stderr_to_stdout pipeline = __process ["redirect", "stderr_to_stdout", (), pipeline]
 
 ## Replace the exit codes accepted for the last stage with a nonempty List of codes in 0–255.
@@ -45,6 +45,7 @@ fn accept_exit codes pipeline = __process ["accept_exit", codes, pipeline]
 
 fn set_env name value = __process ["set_env", name, value]
 
+## Return the value as an Option of Bytes. A present variable can have an empty value.
 fn get_env name = match __process ["get_env", name] of {
   [value] => some value,
   [] => Option.None
@@ -57,7 +58,7 @@ fn args () = __process ["args"]
 ## Return stdout and stderr as Bytes with the job report. max_bytes limits their combined size.
 fn capture_with options pipeline = __data ["capture", options, pipeline]
 
-## Launch the plan and stream its stdout as Bytes. Consuming the stream checks the job's status.
+## Launch the plan and stream its stdout as Bytes. Reaching the end checks the job's status.
 fn stream pipeline = __stream ["stream", pipeline]
 
 ## Feed a byte stream to the first stage and stream the last stage's stdout.

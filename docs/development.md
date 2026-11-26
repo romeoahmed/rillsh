@@ -16,9 +16,10 @@ cargo bench --workspace --no-run --locked
 ```
 
 During development, `cargo test -p rill-runtime --locked` exercises one crate.
-The full gate includes PTY tests that need a controlling terminal. Report which
-platform you used. The [testing guide](testing.md), [grammar package](../crates/tree-sitter-rill/README.md)
-and [fuzz workspace](../fuzz/README.md) explain their fixtures and additional checks.
+The PTY tests create a pseudoterminal and assign it to a child as its controlling
+terminal. Report which platform you ran them on. See the [testing guide](testing.md),
+[grammar package](../crates/tree-sitter-rill/README.md) and [fuzz workspace](../fuzz/README.md)
+for fixtures and additional checks.
 
 The test profile inherits dev. Property/snapshot engines and their RNG/diff dependencies
 use the optimization recommended by [Proptest](https://proptest-rs.github.io/proptest/proptest/tips-and-best-practices.html)
@@ -36,8 +37,7 @@ when upgrading. The fuzz workspace has its own manifest and lockfile.
 
 Workspace Clippy enables `all`, `pedantic` and `nursery`. Fix the cause of a finding.
 For a demonstrated false positive, scope `#[expect]` to the affected item and give the
-reason. Stale expectations fail the build. For example, the coordinator can hold traced
-state on its current thread, while a blocking worker requires owned `Send` data.
+reason. Under `-D warnings`, an expectation that no longer matches a lint fails the build.
 
 Use the system crate's safe interfaces for Unix operations. At its unsafe boundaries,
 explain the preconditions the caller establishes, particularly for descriptor ownership
@@ -68,8 +68,8 @@ cargo bench -p rillsh --bench pipelines --locked -- --sample-size 10 --warm-up-t
 ```
 
 Measure without concurrent builds, tests or fuzzing. Record compiler, profile, input and
-sample settings under an ignored build directory. Keep timing thresholds out of tests;
-shared CI runners provide smoke evidence, not reliable performance rankings.
+sample settings under an ignored build directory. CI compiles the benchmarks. Compare timings on a consistent
+host and keep timing thresholds out of correctness tests.
 
 ## Documentation
 

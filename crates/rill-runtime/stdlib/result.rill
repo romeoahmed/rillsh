@@ -1,13 +1,13 @@
 import "std:core" as core
 let {Result, ..} = core
 
-## Transform a successful payload, preserving failure.
+## Apply transform to the value inside Ok. Err passes through unchanged.
 fn map transform input = match input of {
   Result.Ok {value} => Result.Ok {value: transform value},
   Result.Err {error: _} => input
 }
 
-## Chain a Result-returning callback; failure skips the callback.
+## Apply transform to the value inside Ok. The callback must return a Result.
 fn bind transform input = match input of {
   Result.Ok {value} => do {
     let output = transform value
@@ -25,6 +25,7 @@ fn unwrap_or fallback input = match input of {
   Result.Err {error: _} => fallback
 }
 
+## Return the value inside Ok, or pass the error inside Err to fallback.
 fn unwrap_or_else fallback input = match input of {
   Result.Ok {value} => value,
   Result.Err {error} => fallback error

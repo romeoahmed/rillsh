@@ -1,4 +1,4 @@
-//! A bounded pure domain checks curried recursion, parked continuations and GC against integer arithmetic.
+//! Compare a curried sum of squares with integer arithmetic across suspension and GC.
 use rill_runtime::{Engine, Progress, value::Value};
 use std::fmt::Write;
 fn main() {

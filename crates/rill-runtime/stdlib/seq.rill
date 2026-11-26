@@ -3,7 +3,7 @@ let {Option, Control, some, ..} = core
 
 enum CloseReason {Exhausted, Closed, Cutoff, Failed {error}, Cancelled}
 
-## Acquire state on first demand, step to yield items, and release acquired state on cleanup.
+## Call acquire on first demand. After it succeeds, release receives the last state and close reason.
 fn produce protocol = __stream ["produce", protocol]
 
 fn length items = __pure ["length", items]
@@ -20,7 +20,7 @@ fn drop count items =
   if __pure ["is_stream", items] then __stream ["drop", count, items]
   else __pure ["drop", count, items]
 
-## Accumulate items from left to right.
+## Apply step to the accumulator and each item in order. Empty input returns initial.
 fn fold step initial items =
   if __pure ["is_stream", items] then
     __stream ["fold", { [acc, item] => step acc item }, initial, items]
@@ -39,7 +39,7 @@ fn each effect items =
     }
   }
 
-## Transform each item in order; Lists are eager and Streams are lazy.
+## Apply transform to each item in order. Lists are eager and Streams are lazy.
 fn map transform items =
   if __pure ["is_stream", items] then __stream ["map", transform, items]
   else do {
@@ -50,7 +50,8 @@ fn map transform items =
     loop items []
   }
 
-## Flatten in order. List input requires List results. Stream input accepts Lists or Streams.
+## Flatten callback results in input order.
+## A List input requires List results. A Stream input accepts either Lists or Streams.
 fn flat_map transform values =
   if __pure ["is_stream", values] then __stream ["flat_map", transform, values]
   else do {
@@ -91,10 +92,10 @@ fn sum items = do {
 ## Read whichever input stream is ready, preserving the order within each input.
 fn merge inputs = __stream ["merge", inputs]
 
-## Pull one item per stream from left to right. Stop when the shortest input ends.
+## Pull left to right and yield one List per complete row. Discard a partial row when an input ends.
 fn zip inputs = __stream ["zip", inputs]
 
-## Yield a nonempty Bytes value as one stream item. Empty Bytes yields no items.
+## Yield the entire Bytes value as one item, or no items if it is empty.
 fn chunks value = __stream ["chunks", value]
 
 ## Collect stream items into a List within the max_items and max_bytes limits.
@@ -180,6 +181,8 @@ fn filter_map transform items =
 
 fn items values = __stream ["items", values]
 
+## Generate items by calling step on the current state.
+## Return some [item, next] to yield an item, or Option.None to end the stream.
 fn unfold step initial = __stream [
   "unfold",
   { state => match step state of {

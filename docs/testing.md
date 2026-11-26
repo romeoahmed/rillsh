@@ -48,9 +48,9 @@ descriptor numbers or a particular number of VM steps.
 Generate small valid inputs with Proptest strategies. An independent model makes
 a property more informative: compare stable-sort results with the expected key and
 input order, or compare a shared Rill graph with an independently expanded Rust tree.
-Include explicit empty, boundary and invalid cases. Save minimized regression seeds
-beside their tests. Keep a direct regression for a fixed bug because changing the
-strategy can change the meaning of a seed.
+Include explicit empty, boundary and invalid cases. Keep minimized inputs with their
+tests. For a fixed bug, assert the expected behavior for the failing input so that
+the regression still runs if the generator changes.
 
 Use structured errors when kind, span or exit status is the contract. Use reviewed
 Insta snapshots when the wording and layout matter, including Unicode columns,
@@ -66,7 +66,7 @@ with an observable effect and verify that checking or formatting leaves it untou
 
 The [fuzz workspace](../fuzz/README.md) describes each input domain, its oracle and
 how to replay a seed. Keep a minimized finding as an ordinary regression where
-possible. A short campaign reports what ran within its time budget.
+possible.
 
 Use the [Criterion workloads](development.md#measurements) for performance questions.
 Record whether parsing, GC, setup and destruction are timed. Keep timing thresholds

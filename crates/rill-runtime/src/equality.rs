@@ -1,10 +1,8 @@
 //! Resumable structural equality over immutable values, without unfolding shared DAGs.
 //!
-//! Validate both operands before comparing: neither identity nor an early mismatch
-//! may hide a noncomparable leaf. Union-find records outstanding child obligations,
-//! avoiding a Cartesian product of equivalent subgraphs. Cursors visit bounded edge
-//! batches; byte comparisons use bounded slices. Roots keep every address key alive
-//! across collection. No traversal state escapes its arena or survives the operation.
+//! Both operands must support equality even when an early field differs. Once a pair of aggregates has been
+//! joined, later visits can skip it. Each step checks a bounded number of edges or
+//! bytes. The operands keep address keys alive across GC.
 use crate::{Error, value::Value};
 use gc_arena::{Collect, Gc};
 use std::{collections::HashMap, os::unix::ffi::OsStrExt};

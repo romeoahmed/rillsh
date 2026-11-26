@@ -15,9 +15,8 @@ behind those choices. Consult the committed Cargo lockfiles for the versions in 
 | JSON grammar, object names and number syntax                             | [RFC 8259, sections 4–6](https://www.rfc-editor.org/rfc/rfc8259#section-4)                                                                                                  |
 | JSON visitors, serializers and borrowed input                            | [Serde](https://serde.rs/) and [serde_json](https://docs.rs/serde_json/latest/serde_json/)                                                                                  |
 
-RFC 8259 recommends unique object names and allows implementations to limit numeric
-range and precision. Rill rejects duplicate names and requires each number to fit
-the language kind selected by its spelling. See [JSON documents](execution.md#json-documents).
+See [JSON documents](execution.md#json-documents) for the numeric range and
+duplicate-name rules that Rill applies when reading JSON.
 
 ## Unix and the terminal
 

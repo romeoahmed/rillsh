@@ -2,7 +2,7 @@
 
 Rill evaluates expressions strictly, in a defined order. Bindings are immutable and
 lexically scoped. A function can return a value, perform effects, or do both.
-Types are checked at runtime. Only Bool values can serve as conditions.
+Types are checked at runtime. Conditions require a Bool.
 
 ```rill
 fn double value = value * 2
@@ -97,7 +97,8 @@ Null, Unit, `Option.None` and an empty stream are distinct values.
 
 Decimal integer literals allow internal `_` separators; leading zeros remain decimal.
 Float literals contain a fractional part or exponent. Double-quoted strings recognize
-`\n`, `\r`, `\t`, `\\`, `\"` and `\u{hex}`; escapes must denote Unicode scalars.
+`\n`, `\r`, `\t`, `\\`, `\"` and `\u{hex}`. A Unicode escape takes one to six hex digits and
+must denote a Unicode scalar.
 Single-quoted strings are literal; use double quotes to include a single quote.
 Neither form interpolates. Both may span lines, preserving contents and indentation.
 Adjacent literals do not concatenate implicitly.
@@ -115,7 +116,6 @@ Ordering accepts the same numeric kind or two Strings. Strings use Unicode scala
 lexicographic order, without locale collation. Other sorting requires an appropriate
 key function. Lists use zero-based Int indexing; negative or out-of-range indexes fail.
 Strings have no indexing syntax: named operations distinguish bytes and scalars.
-Terminal display width is a presentation concern.
 
 Equality is structural for ordinary data: records ignore field order, ADTs require the
 same type and constructor, and Int and Float remain distinct kinds. Every leaf must
@@ -138,14 +138,13 @@ let operations = {transform: double, accept: { x => x > 10 }}
 Application uses whitespace and associates left-to-right: `f x y` means `(f x) y`.
 Parentheses group expressions; `f(x)` and comma-separated call arguments are invalid.
 Functions may be passed, returned, stored in data and partially applied. Closures,
-native functions and constructors with fields use the same application protocol.
-Field access supplies no implicit receiver; help metadata never affects dispatch.
+native functions and constructors with fields all take one argument at a time.
+Calling a function stored in a field does not pass the record as an argument.
 
 Anonymous functions use `{ patterns => statements }`. There must be at least one
 parameter. `{}` is an empty Record; `{ => ... }` is invalid. Unit is an explicit
-argument: `{ () => body }` accepts Unit, `{ _ => body }` accepts anything, and an empty
-body returns Unit. Bare `f` remains a value; `f ()` calls it with Unit. Nothing becomes
-a thunk or invokes a returned function implicitly.
+argument. `{ () => body }` accepts Unit and `{ _ => body }` accepts any value. An empty
+body returns Unit. Use `f` to refer to a function and `f ()` to call it with Unit.
 
 ```rill
 let load = { () => read_text "settings.json" }
@@ -158,16 +157,14 @@ let summarize = { entry =>
 Parameters are whitespace-separated atomic patterns: bindings, literals, `_`, Unit,
 lists, records, qualified fieldless constructors or parenthesized patterns. Group a
 constructor with its payload: `{ (Point {x, y}) => x + y }`. A bare name followed by a
-record pattern is two parameters. Record/closure classification uses header syntax,
-ignoring comments and string contents; an undecided header remains Incomplete.
+record pattern denotes two parameters.
 
 Multiple parameters behave as nested unary functions. In `f (a ()) (b ())`, evaluate
 `f`, evaluate `a ()`, apply the first argument, evaluate `b ()`, then apply the second.
 Each parameter pattern is checked as its argument arrives; the body runs after every
 header parameter has arrived. Explicitly nested closures may perform effects between
 applications. A later parameter may shadow an earlier parameter; each individual pattern
-must bind unique names. Applying a non-function fails at that application. There are no variadic,
-default or named-call arguments.
+must bind unique names. Arguments are positional. Applying a non-function raises TypeError.
 
 Library functions usually take configuration before data. For example, `take 3`
 returns a function you can apply to a List or Stream. Arithmetic keeps operand order.
@@ -306,7 +303,7 @@ as its fields.
 Payloads may contain other ADTs without forward field annotations. Immutable construction
 cannot create user-visible cyclic data graphs.
 
-The shared prelude types are:
+The prelude already defines the following types.
 
 ```rill
 enum Option {None, Some {value}}
@@ -354,7 +351,6 @@ The same patterns serve `match`, `let` and function parameters:
 Patterns nest. One rest pattern is permitted, at the end. Record shorthand `name`
 means `name: name`. Duplicate bindings/fields and misplaced rests fail before any
 entry statement executes. `[x, x]` is invalid; use `[x, y] if x == y` in a match arm.
-List rest views do not copy the full suffix on every recursive call.
 
 Constructor paths resolve lexically to immutable descriptors; they are not arbitrary
 expressions or user-defined extractors. Matching never invokes a constructor. A
@@ -362,9 +358,6 @@ non-constructor in descriptor position is an error. Match an empty nominal produ
 `Empty {}`; bare `Empty` binds a name. Fieldless enum cases use qualified paths.
 Nominal patterns reject undeclared keys; anonymous Record patterns do not match ADTs.
 Use `to_record` for explicit structural matching.
-
-Matching can allocate bindings but cannot consume a stream or invoke getters. There
-are no pattern alternatives, implicit pinning, regex patterns or view patterns.
 
 ## Commands and plans
 
@@ -408,8 +401,8 @@ as data does not raise an error or abort a pipeline.
 
 `attempt` catches language errors, including TypeError, MatchError, arithmetic, I/O and
 checked process failures. It cannot catch host cancellation or fatal runtime failure.
-Ctrl+C follows a separate unforgeable control path, performs cleanup and returns to
-the interactive boundary. Scripts report unhandled errors and exit unsuccessfully.
+Ctrl-C interrupts the entry and runs cleanup before the next prompt. Scripts report
+unhandled errors and exit unsuccessfully.
 
 ### Error data
 
@@ -438,16 +431,27 @@ tail calls do not retain a historical stack.
 ## Modules and standard library
 
 ```rill
+# geometry.rill
+struct Point {x, y}
+fn origin () = Point {x: 0, y: 0}
+export {Point, zero: origin}
+```
+
+A script beside `geometry.rill` can call the exported function by its public name.
+This example prints `0`.
+
+```rill
 import "./geometry.rill" as geometry
-fn normalize value = string value
-export {normalize, convert: normalize, Point: geometry.Point}
+let point = geometry.zero ()
+print (string point.x)
 ```
 
 Imports use literal paths at top level. Relative paths resolve against the importing
-file, or the entry's working directory for a REPL source. `std:` selects only bundled
+file. For a prompt entry, `-c` or source read from stdin, the base is the session's
+working directory when the entry begins. `std:` selects only bundled
 modules. File modules must be regular UTF-8 files of at most 16 MiB. Opening a
-directory, FIFO or device as a module raises IOError. Imports use the literal path
-or bundled name. There is no search path or hot reload.
+directory, FIFO or device as a module raises IOError. A file module starts with the
+standard prelude and its own lexical scope. It cannot see the importing entry's local bindings.
 
 A source has at most one top-level export table. An omitted or empty table exports
 nothing. Entries select existing bindings or namespace fields; aliases choose public
@@ -455,18 +459,13 @@ names without creating local bindings. Arbitrary expressions and duplicate expor
 keys are invalid. The table evaluates at its position and may precede later private
 declarations. The resulting immutable namespace preserves function and nominal identity.
 
-The loader caches resolved file identities for the interpreter's lifetime, rejects
-cycles and removes failed loads. Importing a module being initialized by a stopped
-evaluation raises ImportBusy; resume or cancel that evaluation before retrying.
-Initializers execute once in source order and may perform effects. Imports are not a
-sandbox. Bundled standard-library initialization is effect-free.
+Imports of the same file, including through hard links, share the cached namespace.
+A module runs its statements in source order and may perform effects. A failed load
+can be retried. An import cycle raises ImportCycle. At most 256 module initializers
+can be active on one import chain. Importing a module whose initializer is suspended
+raises ImportBusy. Resume or cancel that evaluation before retrying.
 
 ### Library organization
-
-The embedded library is versioned with the executable. Rill modules own composition,
-curried interfaces and exports; runtime primitives own representation access, checked
-conversions, codecs and OS effects. The private bootstrap namespace is inaccessible
-to user code. There is no dynamic native-code loader or second function dispatch path.
 
 Every standard session starts with the prelude in scope. It exports common functions
 and the namespaces `core`, `seq`, `text`, `fs`, `process` and `json`. Use a namespace
@@ -512,8 +511,7 @@ with the callback/default before the container. `map` transforms Some/Ok, preser
 None/Err. `bind` requires its callback to return the same nominal Option/Result type;
 other returns raise TypeError. None/Err skips the callback and passes through unchanged.
 `unwrap_or` takes an eager fallback value. `unwrap_or_else` calls its fallback only on
-None/Err, passing Unit for None and the error payload for Err. These are ordinary Rill
-functions, with no special call or exception syntax.
+None/Err, passing Unit for None and the error payload for Err.
 
 `help value` describes a value without invoking it. For functions it lists the
 remaining parameters and any documentation. Place consecutive `##` lines directly
@@ -522,4 +520,3 @@ suggestions. Aliases and partially applied functions retain the original documen
 
 `std:test` exports `assert`, `assert_equal` and `assert_error` for ordinary Rill scripts.
 Success returns Unit, failed assertions raise AssertionError and cancellation propagates.
-There is no separate test syntax or implicit discovery/execution convention.

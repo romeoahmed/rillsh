@@ -1,4 +1,4 @@
-## Describe a value. For a function, show its remaining parameters and help text.
+## Return the value's kind, or a function's remaining parameters and any help text.
 fn help value = __pure ["help", value]
 
 enum Option {None, Some {value}}
@@ -49,6 +49,7 @@ fn extend fields base = __pure ["extend", fields, base]
 
 fn to_record value = __pure ["to_record", value]
 
+## Look up a String key in a Record. A missing key returns Option.None.
 fn lookup key fields = match __pure ["lookup", key, fields] of {
   [value] => some value,
   [] => Option.None

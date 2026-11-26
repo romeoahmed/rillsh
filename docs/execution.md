@@ -21,18 +21,17 @@ let message = "hello world"
 let paths = [path "a.txt", path "b c.txt"]
 
 ^printf "%s\n" $message
-^cat ...$paths
+^printf "<%s>\n" ...$paths
 
-let subjects = plan {
-  ^git log -n 100 --format=%s | ^sort
-}
-run subjects
+let sorted = plan { ^printf "%s\n" pear apple | ^sort }
+run sorted
 ```
 
 A command statement beginning with `^` runs one external pipeline and returns Unit
 on success. To use a pipeline in an expression, wrap it in `plan { ... }` and pass
 the plan to a function such as `capture` or `stream`. `|` connects external stages.
-`|>` passes a value to a function, as in `stream subjects |> lines`.
+`|>` passes a value to a function, as in `stream sorted |> lines`. The spread passes two
+paths to `printf`, which prints `<a.txt>` and `<b c.txt>` on separate lines.
 
 Newlines may surround `|` within a buffered pipeline. At the interactive prompt,
 leave `|` at the end of a line to request the next stage before submitting the entry.
@@ -78,8 +77,8 @@ functions return a new plan.
 Apply an override before `pipe` to target just that component. At launch, each stage
 inherits the session cwd and environment with its own overrides applied. The stage's
 cwd determines relative redirect paths and its PATH determines executable lookup.
-The program receives its argument bytes as supplied. A local binding named `run` can
-change an explicit call to `run`, but command statements always use the checked runner.
+`with_cwd` saves the directory's physical pathname. If that name no longer resolves
+to a directory at launch, the launch fails.
 
 ## Redirection
 
@@ -145,8 +144,8 @@ files (path ".")
   |> write_stdout
 ```
 
-Here `to_json` encodes the entire List as one document. To _read_ one JSON document
-per line from a process, use `stream` followed by `lines` and `map from_json`.
+Here `to_json` encodes the entire List as one document. To read a process that emits
+one JSON document per line, use `stream` followed by `lines` and `map from_json`.
 
 ## Job states and completion
 
@@ -217,7 +216,7 @@ do {
 }
 ```
 
-Each top-level statement has a resource scope. Ordinary functions share that scope
+Each top-level statement has its own resource scope. Ordinary functions share that scope
 and can return streams for the caller to consume in the same statement. Use a `do`
 block to bind a stream locally and drain it before leaving the block. If a handle
 escapes through a top-level binding, a closure or a container, the statement raises
@@ -253,7 +252,7 @@ sort key once per item before a stable sort.
 
 `collect` stores stream items in a List. For a stream of Bytes, `collect` keeps the
 chunk boundaries and `collect_bytes` joins the chunks into a single Bytes value.
-A collected stream handle stays subject to its original scope. By default, `collect`
+Collecting stream handles in a List does not extend their lifetime. By default, `collect`
 accepts up to 1,000,000 items and 64 MiB of retained data. Shared backing objects
 count once, including list storage, captured environments and reachable code. The
 estimate uses known capacities and owned payloads. It excludes allocator overhead,
@@ -296,9 +295,9 @@ seq.produce {
 } |> take 2 |> collect
 ```
 
-Cleanup attempts every release even if an earlier one fails. An existing operational
-error keeps its source location and gains notes for cleanup failures. If cleanup alone
-fails, its first error becomes primary. Cancellation also retains cleanup diagnostics.
+Cleanup attempts every release. If the operation already failed, its error keeps
+its source location and cleanup failures appear as notes. Otherwise the first
+cleanup failure becomes the primary error. Cancellation also retains cleanup diagnostics.
 A release callback can use `attempt` to handle its own errors. Further interrupts wait
 while cleanup runs, and GC never calls `release`. A release callback that loops forever
 can therefore prevent graceful shutdown.
@@ -386,9 +385,8 @@ resolve paths against the session directory at open time. Open descriptors survi
 later `cd`. Use process plans for devices and FIFOs.
 
 `write_stdout` and `write_stderr` drain a byte stream to the named destination and
-finalize its producers. `eprint` and `print` write a String
-followed by LF to stderr and stdout respectively. Use `write_text` or `write_bytes`
-when the caller supplies the full contents, including any final newline.
+finalize its producers. `print` writes a String and LF to stdout. `eprint` does the
+same on stderr. `write_text` and `write_bytes` write to stdout without adding a newline.
 
 `stdin ()` borrows descriptor 0 and never closes it or changes its status flags. At most
 one live stdin source exists per session, including suspended evaluations. EOF, close,
@@ -413,8 +411,9 @@ Filesystem path parameters accept Path, String, or Bytes without NUL; operations
 Path where a path is produced. `join_path base child` inserts one separator when needed;
 an absolute child replaces the base and an empty child preserves it. It does not
 normalize `..`, resolve symlinks, or consult cwd. `basename` and `dirname` ignore
-trailing separators, return `.` for empty input, and treat all-separator input as `/`; a
-relative basename has dirname `.`. No locale or text decoding is applied.
+trailing separators. Both return `.` for empty input and `/` for a path containing
+only separators. For example, `dirname "a/b"` returns the Path `a`, and
+`dirname "b"` returns the Path `.`.
 
 `files directory` opens the directory when called. Each item is a Record with four
 fields. `name` is the basename as a Path. `path` joins the supplied directory to that
@@ -428,7 +427,7 @@ reading an entry or its metadata fails the stream.
 by native bytes. POSIX `*`, `?` and bracket expressions are supported. A leading dot
 must match explicitly. There is no brace or tilde expansion, and `**` has no recursive
 meaning. No matches yields an empty List. A traversal error fails the operation. The
-helper's materialized response is limited to 64 MiB, including its path records.
+64 MiB result limit includes the paths and the space used to store their records.
 
 ### JSON documents
 
@@ -462,10 +461,9 @@ negative limits and non-Int limits raise errors. Zero is a real limit. For examp
 | `json.to_json_with options value`                                   | `max_bytes`, `max_depth` |
 | `seq.sort_by_with options key sequence`                             | `max_items`, `max_bytes` |
 
-The unqualified forms bind the default options. `collect_bytes` and `read_text`
-default to 64 MiB. Sorting uses the collection limits for both List and Stream
-input. Its byte budget includes the input and cached keys together, counting shared
-objects once. Exceeding a limit raises an error. Earlier effects, such as bytes
+The unqualified forms use the default limits. `collect_bytes` defaults to 64 MiB.
+Sorting uses the collection limits for both List and Stream input. Its byte budget
+includes the input and cached keys together, counting shared objects once. Exceeding a limit raises an error. Earlier effects, such as bytes
 already written by a callback, remain visible.
 
 ## Session state and shutdown

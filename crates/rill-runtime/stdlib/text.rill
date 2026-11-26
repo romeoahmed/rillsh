@@ -18,9 +18,11 @@ fn starts_with prefix value = __pure ["starts_with", prefix, value]
 
 fn ends_with suffix value = __pure ["ends_with", suffix, value]
 
-## Decode UTF-8 lines across chunks. max_line_bytes counts bytes before LF, including any CR.
+## Split on LF and decode UTF-8. max_line_bytes counts bytes before LF, including a preceding CR.
 fn lines_with options input = __stream ["lines", options, input]
 
+## Show printable ASCII literally and escape other path bytes as hex.
+## Use text.path_bytes to recover the original bytes.
 fn display_path value = __data ["display_path", value]
 
 let lines = lines_with {}

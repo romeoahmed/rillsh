@@ -1,13 +1,13 @@
 import "std:core" as core
 let {Option, ..} = core
 
-## Transform a present payload, preserving absence.
+## Apply transform to the value inside Some. None passes through unchanged.
 fn map transform input = match input of {
   Option.Some {value} => Option.Some {value: transform value},
   Option.None => input
 }
 
-## Chain an Option-returning callback; absence skips the callback.
+## Apply transform to the value inside Some. The callback must return an Option.
 fn bind transform input = match input of {
   Option.Some {value} => do {
     let output = transform value
@@ -25,6 +25,7 @@ fn unwrap_or fallback input = match input of {
   Option.None => fallback
 }
 
+## Return the value inside Some, or call fallback with Unit for None.
 fn unwrap_or_else fallback input = match input of {
   Option.Some {value} => value,
   Option.None => fallback ()

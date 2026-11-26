@@ -17,8 +17,8 @@ can still separate statements when that block is nested in a list or parentheses
 The scanner retains no state between calls.
 
 `tree-sitter generate` writes `src/parser.c`, `src/grammar.json`, `src/node-types.json`
-and headers in `src/tree_sitter/`. Make changes in the grammar or scanner and review
-the generated diff. The Rust binding is maintained separately.
+and headers in `src/tree_sitter/`. Regenerate after a grammar change and review the
+diff before committing.
 
 ## Regenerate and verify
 

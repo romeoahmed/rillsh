@@ -23,7 +23,7 @@ struct Frame {
     received: usize,
 }
 impl Writer {
-    /// Prepare one reusable helper. The helper inherits only the selected output.
+    /// Prepare a helper for stdout or stderr. The first [`Self::flush`] commits its launch.
     ///
     /// # Errors
     /// Reports launch failures after reaping any partially created child.
@@ -74,7 +74,8 @@ impl Writer {
     /// Complete the retained write. Dropping this future preserves exact transport progress.
     ///
     /// # Errors
-    /// Reports the original output errno or an incomplete helper response.
+    /// Reports launch or transport failures, including an incomplete acknowledgement,
+    /// and propagates the OS error from a failed output write.
     pub async fn flush(&mut self) -> io::Result<()> {
         if !self.committed {
             self.job.commit().await?;
@@ -140,10 +141,11 @@ impl Writer {
         self.input.take();
         self.job.cancel().await
     }
-    /// Finish an idle helper, or cancel an unfinished frame, before releasing its owner.
+    /// Reap the helper, cancelling it if a write or its launch is still pending.
+    /// Call [`Self::flush`] first if the pending write must complete.
     ///
     /// # Errors
-    /// Reports incomplete writes or child cleanup failures.
+    /// Reports errors waiting for, cancelling or reaping the helper.
     pub async fn finish(&mut self) -> io::Result<()> {
         if !self.committed || self.frame.is_some() {
             return self.cancel().await;

@@ -129,7 +129,7 @@ impl From<std::io::Error> for Error {
     }
 }
 impl Error {
-    /// Translate an OS failure without losing Rill's error category.
+    /// Map an I/O error to its Rill kind and retain the OS error code when available.
     #[must_use]
     pub fn from_io(error: &std::io::Error) -> Self {
         let kind = match error.kind() {

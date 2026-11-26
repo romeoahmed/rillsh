@@ -1,23 +1,25 @@
 import "std:seq" as seq
 
-## Open a regular file in the session directory and stream its bytes on demand.
+## Open a regular file now and read Bytes chunks on demand.
 fn read_file file = __stream ["read_file", file]
 
 fn read_bytes_with options file = read_file file |> seq.collect_bytes_with options
 
 let read_bytes = read_bytes_with {}
 
-## Truncate a regular file and write Bytes chunks in order. Earlier writes survive a failure.
+## Open or create a regular file and truncate it before pulling the first Bytes chunk.
 fn write_file file input = __stream ["write_file", file, input]
 
 ## Append Bytes chunks to a regular file and close it before returning.
 fn append_file file input = __stream ["append_file", file, input]
 
-## Stream directory metadata without following entry symlinks.
+## Stream one Record per directory entry. Symlink metadata describes the link itself.
 fn files directory = __stream ["files", directory]
 
+## Return matching Paths in byte order. A pattern with no matches returns an empty List.
 fn glob pattern = __data ["glob", pattern]
 
+## Read a regular file as UTF-8. max_bytes limits the encoded size.
 fn read_text_with options file = __data ["read_text", options, file]
 
 let read_text = read_text_with {}

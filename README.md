@@ -17,8 +17,8 @@ stream plan { ^printf "%s\n" "3" "1" "2" }
 parses each string as an integer. `sort_by` collects and sorts the integers before
 `to_json` encodes the list for stdout.
 
-Rill is under development. It has its own syntax. Existing POSIX shell scripts
-require their own interpreter.
+Rill is under development and uses its own syntax. Run existing POSIX shell scripts
+with their usual interpreter.
 
 ## Build and try
 
@@ -30,11 +30,13 @@ target/release/rillsh
 ```
 
 At the prompt, enter `[1, 2, 3] |> sum` to see `6`. A script writes output explicitly.
-From your current shell, try a command or run a saved Rill file:
+From your current shell, try the same calculation or save a script that prints its
+first argument:
 
 ```sh
 target/release/rillsh -c 'print (string ([1, 2, 3] |> sum))'
-target/release/rillsh example.rill argument
+printf '%s\n' 'print (decode_utf8 (args ())[0])' > example.rill
+target/release/rillsh example.rill "hello world"
 ```
 
 Use `--check FILE` to validate source or `--format FILE` to print formatted source.
@@ -79,7 +81,7 @@ check output.report
 
 At the prompt, leave `|` or `|>` at the end of a line to continue a pipeline. In
 the rich editor, Alt-Enter inserts a newline and Tab offers completions.
-`help map` shows the function's parameters and documentation.
+Enter `print (help map)` to read the function's signature and documentation on separate lines.
 
 ## Reference
 

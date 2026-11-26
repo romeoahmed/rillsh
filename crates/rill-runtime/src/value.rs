@@ -365,9 +365,7 @@ impl<'gc> Value<'gc> {
             Self::Adt(_) => "ADT",
         }
     }
-    /// Check comparability independently of whether an earlier field already differs.
-    /// This synchronous helper shares the VM's comparison algorithm; language operators
-    /// use its resumable form so long comparisons participate in scheduling.
+    /// Compare two values structurally. This call runs to completion.
     ///
     /// # Errors
     /// Rejects noncomparable values anywhere in either operand.
@@ -435,10 +433,10 @@ impl<'gc> Value<'gc> {
         }
         Ok(())
     }
-    /// Project a record field without invoking user code.
+    /// Read a named field from a Record or nominal value.
     ///
     /// # Errors
-    /// Fails for non-records or absent fields.
+    /// Returns `MissingField` for an absent field and `TypeError` for other value kinds.
     pub fn field(self, name: &str) -> Result<Self, Error> {
         let fields = match self {
             Self::Record(fields) => fields,

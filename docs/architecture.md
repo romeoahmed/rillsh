@@ -11,6 +11,7 @@ references describe what a user observes at these boundaries.
 ```text
 rillsh ── rill-runtime ── rill-syntax
   │             └─────── rill-system
+  ├────── rill-syntax
   ├────── rill-system
   └────── rill-editor ─── rill-syntax
 
@@ -26,8 +27,7 @@ tree-sitter-rill          Independent editor grammar
 | `rillsh`           | Scheduling, host effects, signals, notifications, supervised helpers and foreground suspension           |
 | `tree-sitter-rill` | Generated incremental parser and queries for external tools; no execution or REPL completeness decisions |
 
-The CLI links the syntax, runtime, system and editor crates into one executable.
-External editors can use the Tree-sitter grammar independently. The independent `fuzz/` workspace builds instrumented targets separately.
+The separate [fuzz workspace](../fuzz/README.md) builds instrumented targets.
 
 The syntax and system crates have no dependency on the language heap. A native
 operation checks language values when it builds a host request. Command arguments
@@ -37,7 +37,7 @@ after the next collection.
 
 ## Evaluation and GC
 
-The lexer distinguishes command words from expression tokens before parsing begins.
+The contextual lexer distinguishes command words from expression tokens.
 During lowering, local reads become scope and slot indices, constants enter the code's
 constant table, and each closure records the free bindings it needs. Applying one
 argument matches its parameter pattern immediately. A partial application shares its
@@ -66,11 +66,10 @@ hidden function an error even if two records already differ at the first field.
 Comparison then matches fields by name, checks nominal identity and uses union-find
 to avoid repeatedly expanding shared graphs. Its work queue is traced between quanta.
 
-JSON conversion, collection construction and stable sorting also retain traced state
-and spend VM fuel. JSON keeps input offsets and traced encoding cursors across collection,
-formatting error paths only on failure. Sorting uses the standard sorter for short runs
-and checkpoints stable merges. Scalar primitives and retained-value accounting remain
-synchronous; instruction fuel does not bound hashing, allocation or wall time.
+JSON conversion, collection building and stable sorting keep unfinished work in
+traced frames. A JSON decoder stores input offsets so it can resume after collection.
+Sorting yields between merge steps. Scalar operations and retained-size accounting
+run synchronously.
 
 Entry bindings publish transactionally. External effects take place as the entry runs.
 Entries share a traced snapshot of the published bindings. Publication merges declarations
@@ -126,9 +125,8 @@ writer retains its position in the frame so resumption cannot repeat a prefix.
 Cancellation kills and reaps the helper. This avoids changing shared descriptor flags
 or trapping a blocking thread behind pipe backpressure. Writers move with parked
 evaluations and close before their owner finishes. Relayed terminal stderr uses the
-same protocol. Explicit output remains byte-exact. Regular-file sinks use joined blocking workers;
-started writes finish before suspension or closure. Byte sinks do not promise atomic
-replacement or a hard cancellation deadline for filesystem I/O.
+same protocol. Regular-file sinks use blocking workers. The coordinator waits for a
+write that has already started before suspending or closing the sink.
 
 ## Streams, cleanup and suspension
 
@@ -138,11 +136,9 @@ source, and pending actions carry the state they will need when resumed. For exa
 a line decoder keeps its partial record, and `zip` keeps the elements already pulled
 for its current tuple.
 
-Producers run acquisition, step and release callbacks in a traced child scope. The
-cleanup walk collects producers and host resources reachable from the graph. An error
-in one release becomes a diagnostic and the remaining releases still run. GC reclaims
-memory only. Sequential `flat_map` also tracks its current inner graph so that cutoff
-can close it and the outer stream together.
+Producers run acquisition, step and release callbacks in a traced child scope.
+Cleanup visits every producer and host resource reachable from the graph, including
+the current inner stream of a `flat_map`. A failed release does not skip later ones.
 
 Long-running statements periodically drop consumed stream tokens and closed producers
 from the VM's cleanup lists. Frame checkpoints retain enough information to reject a

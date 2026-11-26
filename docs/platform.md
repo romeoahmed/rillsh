@@ -1,13 +1,9 @@
 # Platform
 
-Rill supports Linux with glibc and macOS. Both use the same language, executable
-lookup rules and user-directory layout. This reference covers the points where a
-Rill program or an interactive user encounters the host operating system.
+Rill supports Linux with glibc and macOS. Both use the same executable lookup rules
+and the same locations for startup code and history.
 
 ## Standards and support boundary
-
-The system interface uses POSIX.1-2024 terminology. Support depends on the specific
-facilities Rill uses. Platform differences are isolated in `rill-system`.
 
 | Area                          | Baseline                                 | Project boundary                                             |
 | ----------------------------- | ---------------------------------------- | ------------------------------------------------------------ |
@@ -18,9 +14,8 @@ facilities Rill uses. Platform differences are isolated in `rill-system`.
 | JSON                          | RFC 8259                                 | Stricter duplicate-key and numeric-range policy in execution |
 | Terminal UI                   | Modern VT/xterm-compatible UTF-8 profile | SGR, cursor control, bracketed paste; plain fallback         |
 
-`termios` controls a terminal device; `terminfo` describes capabilities. The shell uses
-the former and a fixed modern protocol profile, with no terminfo dependency or
-replacement database.
+Rill uses `termios` to save and restore terminal settings and a fixed VT profile
+for rich editing.
 
 ## Unix processes and executables
 
@@ -30,17 +25,10 @@ terminal. Background groups remain subject to terminal access rules. A nonintera
 shell still uses groups for cancellation and leaves terminal ownership alone.
 [Architecture](architecture.md#process-launch-and-io) describes launch and handoff.
 
-Tokio delivers signals and descriptor readiness to the coordinator. Before executing
-a target, the helper restores signal dispositions and its signal mask. Canonical input
-and inherited stdin use a worker that can wait on either the descriptor or a cancellation
-pipe. The coordinator joins the worker before handing input to another reader. EOF,
-interruption and read errors are distinct outcomes.
-
-Script, configuration, module, and redirection opens use `O_NOCTTY` to prevent
-accidental terminal acquisition. File modules must be regular files; opening with
-`O_NONBLOCK` allows type validation to reject a FIFO without waiting for a writer. These
-flags use the native [open
-contract](https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html).
+Programs start with an empty signal mask and default dispositions for SIGPIPE and
+job-control signals. File opens for scripts,
+configuration, modules and redirections cannot acquire a controlling terminal.
+A module path that names a FIFO is rejected without waiting for a writer.
 
 An executable name containing `/` is used as a path. Otherwise, Rill attempts `exec`
 in each directory of the stage's PATH, in order. If PATH is unset, it uses `/usr/bin:/bin`.
@@ -77,8 +65,8 @@ and SHLVL as environment data and applies its own argument and directory rules.
 
 ## XDG storage
 
-The xdg crate resolves the user's configuration and state directories. Rill adds the
-`rillsh` application prefix and uses two files:
+Rill stores startup code in the XDG configuration directory and history in the XDG
+state directory.
 
 | Purpose | Default location                                                                  | Selection                                                                |
 | ------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
@@ -109,9 +97,8 @@ actual display width.
 
 ## Terminal profile and color
 
-Rich editing requires a VT-compatible terminal, usable dimensions and standard streams
-attached to the same terminal. Reedline owns cursor movement, line erasure and bracketed
-paste. Rill does not maintain a terminal-brand allowlist or probe terminal identity.
+Rich editing requires a VT-compatible terminal with nonzero rows and columns. The
+shell's process group must be in the foreground on stdin, stdout and stderr.
 
 An absent or empty TERM, `TERM=dumb`, unusable dimensions or redirected standard
 streams select plain interaction. The shell reads canonical input from its controlling
@@ -128,6 +115,5 @@ When color is enabled, `COLORTERM=truecolor`, `COLORTERM=24bit` or a TERM ending
 and the fallback is 16 colors. External commands control their own output.
 
 Bracketed-paste mode is enabled while rich input is active and disabled before handoff,
-suspension, or controlled exit. Raw input mode, signals, and restoration have one
-session owner. Uncatchable SIGKILL/SIGSTOP cannot carry a cleanup guarantee; normal
-termination and cancellation must restore the appropriate saved state.
+suspension or orderly exit. SIGKILL and SIGSTOP give the shell no opportunity to
+restore terminal settings.

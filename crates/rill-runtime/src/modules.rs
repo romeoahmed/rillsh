@@ -1,4 +1,4 @@
-//! Module inputs are opened outside arena mutation; only identities enter the heap.
+//! Keep open module files and import directories alive across evaluation and suspension.
 use crate::{Error, Source, code::Code, compiler};
 use gc_arena::Collect;
 use rill_syntax::{
@@ -109,7 +109,7 @@ impl Loader {
     }
 }
 
-/// Bundled module names never resolve against a filesystem capability.
+/// Whether the module has a file import that needs a base directory.
 pub fn needs_directory(module: &Module) -> bool {
     module.statements.iter().any(
         |statement| matches!(statement, Statement::Import { path, .. } if !path.starts_with("std:")),

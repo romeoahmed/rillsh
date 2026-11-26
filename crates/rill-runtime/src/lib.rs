@@ -90,7 +90,7 @@ impl Engine {
     /// Initialize the bundled prelude through ordinary module evaluation.
     ///
     /// # Errors
-    /// Reports bundled initialization failures; no partially initialized engine escapes.
+    /// Reports a parse or evaluation error in the bundled prelude.
     pub fn standard() -> Result<Self, Error> {
         let mut engine = Self::default();
         let source = rill_syntax::parse("<bootstrap>", "import \"std:prelude\" as prelude")
@@ -113,7 +113,7 @@ impl Engine {
     /// Begin an entry with an explicit base directory for relative imports.
     ///
     /// # Errors
-    /// Rejects an active evaluation or an inaccessible import directory.
+    /// Rejects an active evaluation. Opening `directory` can fail if the entry imports a file.
     pub fn begin_in(&mut self, module: &Module, directory: &std::path::Path) -> Result<(), Error> {
         let directory = if modules::needs_directory(module) {
             Some(rill_system::source::Directory::open(directory)?)
@@ -300,8 +300,8 @@ impl Engine {
     /// Take the pending host request once.
     ///
     /// Until the host replies, stepping the engine continues to return
-    /// [`Progress::Waiting`]. Retain the operation
-    /// across suspension and deliver its outcome with [`Self::resume`].
+    /// [`Progress::Waiting`]. Keep the operation across suspension and deliver its
+    /// outcome with [`Self::resume`].
     pub fn take_request(&mut self) -> Option<host::Request> {
         self.import_work.take().or_else(|| {
             self.arena

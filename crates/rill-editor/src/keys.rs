@@ -1,4 +1,4 @@
-//! Preserve native navigation, adding only Rill submission and menu actions.
+//! Rill's submission, completion and session shortcuts for Reedline's Emacs mode.
 use reedline::{
     EditCommand, Emacs, KeyCode, KeyModifiers, ReedlineEvent, default_emacs_keybindings,
 };

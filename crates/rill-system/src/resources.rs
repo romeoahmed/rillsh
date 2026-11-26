@@ -239,7 +239,7 @@ impl Sources {
     /// Borrow standard input without changing its status flags or closing descriptor 0.
     ///
     /// # Errors
-    /// Rejects a second live lease or a failed descriptor duplication.
+    /// Rejects a second live lease. Duplicating stdin or creating the cancellation pipe can fail.
     pub fn stdin(&mut self) -> io::Result<SourceId> {
         use std::os::fd::AsFd;
         if self.stdin_leased() {
@@ -276,7 +276,8 @@ impl Sources {
     /// [`crate::IO_CHUNK_BYTES`]. Passing `None` closes a pipe writer to deliver EOF.
     ///
     /// # Errors
-    /// Rejects stale keys, non-writers, and overlapping chunks.
+    /// Rejects stale keys, non-writers, overlapping chunks and oversized pipe writes.
+    /// Passing `None` for a file writer also fails. Close it with [`Self::close`].
     pub fn send(&mut self, key: SourceId, bytes: Option<bytes::Bytes>) -> io::Result<()> {
         match (self.entries.get_mut(key), bytes) {
             (Some(Resource::FileWriter(writer)), Some(bytes)) => writer.send(bytes),
@@ -464,7 +465,7 @@ impl Sources {
     /// Close the specified resources, preserving the first error while completing cleanup.
     ///
     /// # Errors
-    /// Returns the first failed worker join or pending I/O error.
+    /// Returns the first close error with any later failures attached as notes.
     pub async fn close_many(&mut self, keys: Vec<SourceId>) -> Result<(), SourceError> {
         let mut errors = Vec::new();
         for key in keys {

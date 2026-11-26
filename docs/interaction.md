@@ -1,7 +1,7 @@
 # Interaction
 
-Use this guide to choose an input mode, edit a command and understand what the shell
-displays. Terminal capabilities and storage locations are described in [Platform](platform.md).
+Rill reads a script as one entry. At a terminal, it prompts for entries and displays
+their results. See [Platform](platform.md) for terminal requirements and file locations.
 
 ## Invocation and session boundaries
 
@@ -36,10 +36,10 @@ example, an unclosed closure needs another line, but a bare function name or par
 application is a complete expression. The editor never calls a function to decide
 whether the entry is complete.
 
-In the rich editor, Alt-Enter or Ctrl-J always inserts a newline. Newlines preserve
-the text and indentation the user entered. A syntax error restores the submitted
-buffer for editing. A runtime error leaves earlier effects in place and returns to a
-fresh prompt. Each submission is one history item, subject to the [history rules](#history-and-recovery).
+In the rich editor, Alt-Enter or Ctrl-J inserts a newline without submitting. After
+a syntax error, the editor restores the buffer for correction. A runtime error
+returns to a fresh prompt and leaves earlier effects in place. A multiline entry
+counts as one submission for [history](#history-and-recovery).
 
 `--check` parses and structurally validates a file, `-c` source or stdin. Type errors
 that depend on evaluation can still occur when the program runs. `--format` prints
@@ -57,7 +57,8 @@ Copy and paste are handled by the terminal emulator.
 | --------------------------------------------- | ------------------------------------------------ |
 | Move one grapheme; delete before/after cursor | Left/Right; Backspace/Delete                     |
 | Move within multiline input                   | Up/Down; at the first/last row, navigate history |
-| Move to logical line boundaries               | Home/End; Ctrl-A/Ctrl-E aliases                  |
+| Move to line start                            | Home or Ctrl-A                                   |
+| Accept a history hint or move to line end     | End or Ctrl-E                                    |
 | Insert newline without submission             | Alt-Enter or Ctrl-J                              |
 | Submit according to parser state              | Enter at any cursor position                     |
 | Edit the buffer in an external editor         | Ctrl-O                                           |
@@ -80,8 +81,7 @@ no entry matches. Accepting a match returns to editing without executing it.
 Ctrl-C discards the unsubmitted entry. Ctrl-D requests `exit 0` only when the buffer is
 empty; outstanding jobs follow the execution shutdown contract. Ctrl-Z restores terminal
 state and suspends the shell, retaining the buffer for resume. During evaluation,
-interrupt/stop behavior follows [execution](execution.md). Ctrl-Z retains its Unix
-suspend meaning; undo has a separate binding.
+interrupt/stop behavior follows [execution](execution.md).
 
 ## Prompt and external editing
 
@@ -116,11 +116,9 @@ memory before the submission limit applies.
 | History                         | At most 10,000 entries; no aggregate byte ceiling                         |
 | Completion results              | At most 200 candidates; 1 MiB total insertion, label and description text |
 
-Oversized submissions do not execute a prefix and do not enter persistent history.
-Reedline may retain its latest leading-space exclusion for in-memory recall even when
-submission is rejected; this is part of the native editor buffer policy. Plain input
-bounds its accumulated source while reading; rich input is checked after submission.
-There is no time-based inference that rapidly typed characters are pasted text.
+Oversized entries are never executed or saved to disk. Plain input enforces the
+limit as it reads. The rich editor checks the submitted buffer and may still recall
+a leading-space entry in memory.
 
 ## Completion, highlighting, and responsiveness
 
@@ -128,10 +126,9 @@ Highlighting uses lexer spans without filesystem access or evaluation. Completio
 published names, value kinds, remaining function parameters and the first documentation
 line, escaped and bounded for display. Local names come from AST scope and binding
 patterns, including command substitutions and unfinished buffers whose delimiters can
-be completed. Later declarations outside a recursive group are not visible. Local bindings hide global signatures and
-field metadata. Initializers are never run, so unpublished local values have no field
-suggestions. Field completion inspects materialized Records and nominal payloads;
-it never calls a function.
+be completed. Later declarations are visible only within a recursive group. A local
+binding hides a global of the same name, including its signature and fields. Field
+completion reads stored Records and nominal payloads without running initializers.
 
 Tab requests filename completion where a path is expected. The shell gives its
 filesystem helper a 200 ms deadline and cancels superseded requests. At most one
@@ -145,30 +142,20 @@ and follows links to directories for continuation. The displayed label escapes p
 bytes for the reader. The inserted text uses Rill quoting, or a Bytes or Path expression
 for non-UTF-8 names, so even spaces, quotes and dollar signs survive as filename data.
 
-While editing, the coordinator handles signals, child state, deadlines and owned I/O.
-Reedline owns repaint scheduling. Plain color mode skips highlighting; large input may
-also lose highlighting, but submission always uses the complete parser result.
+Highlighting may be disabled for large buffers. The parser still checks the entire
+entry on submission.
 
 ## Text, styles, and output
 
-The editor uses one palette for strings, scalar literals, keywords and pipeline syntax,
-with plain text for other tokens. Native hints and diagnostics provide their own styles.
-Color has no semantic role and never replaces useful wording; there is no markup parser
-or theme language. [Platform](platform.md#terminal-profile-and-color) defines capability
-detection and color precedence.
+When color is enabled, the editor highlights strings, scalar literals, keywords and
+pipeline syntax. See [Platform](platform.md#terminal-profile-and-color) for color selection.
 
-Diagnostics, completion labels and automatic value summaries escape control and
-bidirectional-formatting characters. Reedline renders the editable buffer, native
-history navigation and hints. Explicit text and byte writes preserve the supplied data.
+Diagnostics include an error kind and message, with a source range and cleanup notes
+when available. Diagnostics, completion labels and automatic summaries escape control
+and bidirectional formatting characters. Explicit text and byte writes preserve them.
 
-Diagnostics carry an error kind, message, optional source range and cleanup notes. The
-CLI renders them; evaluators and codecs never print into a pipeline. Completion
-signatures describe remaining parameters, not a static type or effect system. The
-language and execution references own accepted arguments and materialization rules.
-
-Messages use concise English and public type/function names, with an actionable
-correction when known. Structural previews show up to eight elements or fields, four
-levels of nesting, and sixteen bytes; ellipses mark abbreviation.
+Nested values and streamed items use short previews. A preview shows up to eight
+elements or fields, four levels of nesting and sixteen bytes of a Bytes value.
 
 A Record displays up to 100 field/value rows. A nonempty List displays up to 100
 items. For a List of Records, the first item supplies up to eight column names. All
@@ -176,15 +163,13 @@ displayed items must be Records with the same field count and those named column
 Otherwise the table shows indices and values. Tables use up to 240 terminal cells
 and indicate omitted rows or fields with an ellipsis or a count.
 
-A returned Stream displays each non-Unit item as it arrives and finishes cleanup before
-publication. Functions display their remaining parameters, and a JobPlan displays a
-description. Use `write_bytes`, `write_text` or `to_json` when output must have a
-specific representation.
+If the last expression returns a Stream, the REPL displays each non-Unit item as
+it arrives and finishes cleanup before publishing bindings. Functions display their
+remaining parameters. A JobPlan appears as `<JobPlan>`. Use `write_bytes` or
+`write_text` for exact output, and `value |> to_json |> write_bytes` to write a JSON document.
 
-Shell-owned job notifications and relayed output use a coordinated clear/write/redraw
-operation that preserves the edit buffer, cursor, and viewport. Direct inherited output
-from background programs may still interleave; the shell cannot safely interpret
-arbitrary program escape sequences. Ctrl-L restores its own editing area.
+Job notifications preserve the edit buffer and cursor. Background programs that write
+directly to the terminal can disrupt the display. Press Ctrl-L to redraw the prompt.
 
 ## History and recovery
 
@@ -197,8 +182,7 @@ history backend.
 The backend encodes newlines with the marker `<\n>` and reads line endings as LF or
 CRLF. Entries containing that literal marker or ending in a carriage return are
 omitted from history with a notice, because reloading would change their source.
-Oversized submissions are also omitted. Existing files must use the
-backend's native format; Rill maintains no custom history codec or compatibility reader.
+Existing files must use Reedline's history format.
 
 Use the private XDG state location and permissions specified in [platform](platform.md).
 Unavailable storage reports a notice and keeps in-memory editing usable.

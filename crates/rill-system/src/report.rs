@@ -5,7 +5,7 @@ use crate::{
 };
 
 pub struct Policy {
-    /// One flag per stage whose termination the policy accepts as an expected cutoff.
+    /// One flag per stage, set when its termination counts as an expected cutoff.
     pub cutoff: Vec<bool>,
     /// Index of the rightmost stage that failed its exit policy.
     pub failure: Option<usize>,

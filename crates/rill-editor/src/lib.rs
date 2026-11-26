@@ -36,7 +36,7 @@ pub struct Editor {
 }
 impl Editor {
     /// Create an editor with parser-backed continuation and XDG state history.
-    /// Unavailable storage produces one renderer-owned notice and keeps in-memory history.
+    /// Falls back to in-memory history if persistent storage is unavailable.
     #[must_use]
     pub fn new(color: ColorDepth, notifications: Notifications) -> Self {
         let directories = xdg::BaseDirectories::with_prefix("rillsh");
