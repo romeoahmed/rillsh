@@ -178,10 +178,9 @@ fn syntax_depth_is_a_language_limit() {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config {
-        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions"))),
-        ..proptest::test_runner::Config::default()
-    })]
+    #![proptest_config(proptest::test_runner::Config::with_failure_persistence(
+        proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions")
+    ))]
     #[test]
     fn arbitrary_source_has_valid_diagnostic_boundaries(source in "(?s).{0,200}") {
         if let Err(errors) = parse("property", &source) {
@@ -197,10 +196,11 @@ proptest::proptest! {
 
 #[test]
 fn invalid_escape_diagnostics_include_the_complete_unicode_scalar() {
-    let source = "\"\\\u{a1}";
-    let error = rill_syntax::token::lex(source).unwrap_err();
-    assert!(!error.incomplete);
-    assert_eq!(error.span, 0..source.len());
+    for source in ["\"\\\u{a1}", "\"\\u\u{754c}", "\"\\u{12\u{754c}"] {
+        let error = rill_syntax::token::lex(source).unwrap_err();
+        assert!(!error.incomplete);
+        assert_eq!(&source[error.span], source);
+    }
     for source in ["\"\\u{+41}\"", "\"\\u{X", "\"\\u{d800}"] {
         assert!(!rill_syntax::token::lex(source).unwrap_err().incomplete);
     }

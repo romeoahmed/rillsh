@@ -108,9 +108,8 @@ enum Expression {
     #[regex(r"[0-9]([0-9_]*[0-9])?(\.[0-9]([0-9_]*[0-9])?)?([eE][+-]?[0-9]([0-9_]*[0-9])?)?")]
     Number,
     #[token("\"")]
-    DoubleQuote,
     #[token("'")]
-    SingleQuote,
+    Quote,
     #[token("(")]
     OpenParen,
     #[token(")")]
@@ -184,9 +183,8 @@ enum Command {
     #[token("}")]
     CloseBrace,
     #[token("\"")]
-    DoubleQuote,
     #[token("'")]
-    SingleQuote,
+    Quote,
     #[token("$")]
     Substitute,
     #[token("...$")]
@@ -236,18 +234,20 @@ fn keyword(text: &str) -> Kind {
 }
 
 /// Decode one quoted token, returning its exclusive end offset.
-fn quoted(source: &str, start: usize, quote: char) -> Result<(String, usize), LexError> {
-    let mut chars = source[start + 1..].char_indices();
+fn quoted(source: &str, start: usize) -> Result<(Option<Kind>, usize), LexError> {
+    let quote = char::from(source.as_bytes()[start]);
+    let body = &source[start + 1..];
+    let mut chars = body.char_indices();
     let mut output = String::new();
-    while let Some((offset, ch)) = chars.next() {
+    while let Some((_, ch)) = chars.next() {
         if ch == quote {
-            return Ok((output, start + offset + 2));
+            return Ok((Some(Kind::String(output)), start + 1 + chars.offset()));
         }
         if ch != '\\' || quote == '\'' {
             output.push(ch);
             continue;
         }
-        let Some((escape_offset, escape)) = chars.next() else {
+        let Some((_, escape)) = chars.next() else {
             break;
         };
         match escape {
@@ -262,34 +262,31 @@ fn quoted(source: &str, start: usize, quote: char) -> Result<(String, usize), Le
                 };
                 if brace != '{' {
                     return Err(invalid(
-                        start..start + offset + 3,
+                        start..start + 1 + chars.offset(),
                         "expected '{' after Unicode escape",
                     ));
                 }
-                let mut digits = String::new();
-                let mut closed = false;
-                for (_, digit) in chars.by_ref() {
+                let digits = chars.offset();
+                let end = loop {
+                    let Some((index, digit)) = chars.next() else {
+                        return Err(incomplete(start..source.len(), "unfinished Unicode escape"));
+                    };
                     if digit == '}' {
-                        closed = true;
-                        break;
+                        break index;
                     }
-                    if !digit.is_ascii_hexdigit() || digits.len() >= 6 {
+                    if index - digits >= 6 || !digit.is_ascii_hexdigit() {
                         return Err(invalid(
-                            start..source.len(),
+                            start..start + 1 + chars.offset(),
                             "invalid Unicode scalar escape",
                         ));
                     }
-                    digits.push(digit);
-                }
-                if !closed {
-                    return Err(incomplete(start..source.len(), "unfinished Unicode escape"));
-                }
-                let value = u32::from_str_radix(&digits, 16)
+                };
+                let value = u32::from_str_radix(&body[digits..end], 16)
                     .ok()
                     .and_then(char::from_u32);
                 let Some(value) = value else {
                     return Err(invalid(
-                        start..source.len(),
+                        start..start + 1 + chars.offset(),
                         "invalid Unicode scalar escape",
                     ));
                 };
@@ -297,7 +294,7 @@ fn quoted(source: &str, start: usize, quote: char) -> Result<(String, usize), Le
             }
             _ => {
                 return Err(invalid(
-                    start..start + 1 + escape_offset + escape.len_utf8(),
+                    start..start + 1 + chars.offset(),
                     "unknown string escape",
                 ));
             }
@@ -338,7 +335,7 @@ fn expression_token(source: &str, start: usize) -> Result<(Option<Kind>, usize),
     let Some(token) = token else {
         return Ok((None, source.len()));
     };
-    let mut position = start + lexer.span().end;
+    let position = start + lexer.span().end;
     let kind = match token {
         Expression::Space | Expression::Comment => {
             return Ok((None, position));
@@ -346,19 +343,7 @@ fn expression_token(source: &str, start: usize) -> Result<(Option<Kind>, usize),
         Expression::Newline => Kind::Newline,
         Expression::Name => keyword(lexer.slice()),
         Expression::Number => Kind::Number(lexer.slice().into()),
-        Expression::DoubleQuote | Expression::SingleQuote => {
-            let (text, end) = quoted(
-                source,
-                start,
-                if token == Expression::DoubleQuote {
-                    '"'
-                } else {
-                    '\''
-                },
-            )?;
-            position = end;
-            Kind::String(text)
-        }
+        Expression::Quote => return quoted(source, start),
         Expression::OpenParen => Kind::OpenParen,
         Expression::CloseParen => Kind::CloseParen,
         Expression::OpenList => Kind::OpenList,
@@ -399,7 +384,7 @@ fn command_token(source: &str, start: usize) -> Result<(Option<Kind>, usize), Le
     let Some(token) = token else {
         return Ok((None, source.len()));
     };
-    let mut position = start + lexer.span().end;
+    let position = start + lexer.span().end;
     let kind = match token {
         Command::Space => {
             return Ok((None, position));
@@ -411,19 +396,7 @@ fn command_token(source: &str, start: usize) -> Result<(Option<Kind>, usize), Le
         Command::Caret => Kind::Command,
         Command::OpenBrace => Kind::OpenBrace,
         Command::CloseBrace => Kind::CloseBrace,
-        Command::DoubleQuote | Command::SingleQuote => {
-            let (text, end) = quoted(
-                source,
-                start,
-                if token == Command::DoubleQuote {
-                    '"'
-                } else {
-                    '\''
-                },
-            )?;
-            position = end;
-            Kind::String(text)
-        }
+        Command::Quote => return quoted(source, start),
         Command::Substitute | Command::Spread => {
             if token == Command::Spread {
                 Kind::Spread
