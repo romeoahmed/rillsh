@@ -2,11 +2,12 @@
 use crate::token::{Kind, Span, lex};
 use std::fmt::Write;
 
-/// An identifier prefix or a chain of materialized field projections.
+/// A name completion at the cursor. For `fs.read`, the parent is `fs` and the prefix is `read`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Query {
     pub parents: Vec<String>,
     pub prefix: String,
+    /// Byte range to replace, including any identifier suffix after the cursor.
     pub span: Span,
 }
 
@@ -84,7 +85,8 @@ pub fn path_query(source: &str, cursor: usize) -> Option<PathQuery> {
     None
 }
 
-/// Produce source that denotes one native path, never executable filename contents.
+/// Quote UTF-8 bytes as a Rill string or spell non-UTF-8 bytes as a path expression.
+/// In a command word, the path expression needs an explicit `$(...)` substitution.
 #[must_use]
 pub fn path_source(bytes: &[u8], command: bool) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {

@@ -60,7 +60,7 @@ struct Inspection {
     /// Validate syntax without evaluating code or loading imports.
     #[arg(long, conflicts_with_all = ["interactive", "config", "format", "arguments"])]
     check: bool,
-    /// Print normalized source without evaluating it.
+    /// Write formatted source to stdout without evaluating it or modifying the input.
     #[arg(long, conflicts_with_all = ["interactive", "config", "arguments"])]
     format: bool,
 }

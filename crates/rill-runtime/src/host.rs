@@ -116,7 +116,7 @@ pub enum Response {
         output: rill_system::resources::SourceId,
         input: rill_system::resources::SourceId,
     },
-    /// A nonblocking source poll found no ready item; no input has reached EOF.
+    /// A nonblocking poll observed neither an item nor EOF on any selected source.
     Pending,
     Item {
         index: usize,

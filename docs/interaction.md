@@ -1,65 +1,57 @@
 # Interaction
 
-This document defines invocation, editing and presentation. [Platform](platform.md) owns
-encoding and terminal capabilities; [architecture](architecture.md) explains the
-mechanisms.
+Use this guide to choose an input mode, edit a command and understand what the shell
+displays. Terminal capabilities and storage locations are described in [Platform](platform.md).
 
 ## Invocation and session boundaries
 
-Invocation forms are `rillsh`, `rillsh -c SOURCE`, `rillsh FILE [ARG ...]`, and source
-from redirected stdin. `--` ends option parsing. Automatic interactive mode requires
-terminal stdin and no supplied script or command; `-i` requests it explicitly and
-requires a usable controlling terminal. Combining `-i` with FILE or `-c` is an option
-error; there is no script-then-prompt mode. The editor reads and writes the controlling
-terminal independently of stdout/stderr redirection. Noninteractive operation uses no
-editor, prompt, automatic value display, startup config, or history writes.
+| Invocation                     | Input and output                                                                               |
+| ------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `rillsh` with terminal stdin   | Read interactive entries from the controlling terminal.                                        |
+| `rillsh` with redirected stdin | Read stdin as one script before evaluation.                                                    |
+| `rillsh -c SOURCE`             | Evaluate one source argument. Stdin is available to the program.                               |
+| `rillsh FILE [ARG ...]`        | Read the script from FILE. `args ()` returns its arguments as a List of Bytes.                 |
+| `rillsh -i`                    | Request an interactive session even with redirected stdin. A controlling terminal is required. |
 
-`args ()` returns FILE arguments as a List of Bytes, excluding the filename; it is empty
-in other modes. `-c` accepts one source argument and no positional arguments. `--help`,
-`--version`, and `--color=auto|always|never` have fixed meanings. Interactive startup
-reads `rillsh/init.rill` under the user XDG config base. `--config FILE` replaces that
-path; `--no-config` disables startup loading. The two options conflict. `--config`
-cannot accompany FILE or `-c`. A missing default file is normal; an explicit file error
-or other startup failure reports a diagnostic and leaves a usable prompt. Do not
-discover startup code in ancestor directories or execute code during completion.
+`--` ends option parsing. `-i`, `-c` and FILE are alternative input modes. Only FILE
+accepts positional arguments. Other modes return an empty List from `args ()`.
+Scripts read from a file or stdin are limited to 16 MiB of UTF-8 source.
 
-Interactive expressions display their results. Unit and declarations display nothing.
-Functions display their remaining parameters without invocation. Records and
-materialized Lists use bounded tables; nested values and streamed rows use bounded
-structural previews, including fields and payloads rather than only type names. A JobPlan is
-described without launching it. The REPL parses the complete submitted entry before
-executing any prefix. Runtime effects completed before a later failure remain real.
+Interactive startup reads the user's [XDG configuration file](platform.md#xdg-storage).
+`--config FILE` selects a different file and `--no-config` skips it. The two options
+conflict. `--config` also conflicts with FILE and `-c`. A missing default file is
+silently skipped. An error reading an explicitly selected file or evaluating startup
+code produces a diagnostic and leaves the prompt available.
+
+The REPL parses the entire entry before running it. Its automatic display writes the
+final value to stderr. Unit and declarations have no display. Explicit output, such as
+`print`, still goes to its specified destination. Noninteractive execution skips the
+prompt, startup configuration, history and automatic display.
 
 ## Expression submission
 
-The parser classifies the entire buffer as Complete, Incomplete, or Invalid with source
-spans. The editor consumes this service; it does not duplicate the grammar with brace
-counts. Bare functions and partial applications are Complete; their signatures never
-trigger continuation or invocation. Closure headers and bodies remain Incomplete until
-closed. Enter submits Complete/Invalid input and inserts a newline for Incomplete
-input, regardless of cursor position. Invalid input receives a diagnostic and returns
-to the rich editor for correction; it is never executed automatically. Runtime failures
-do not restore or retry an entry whose earlier effects may already have occurred.
+Enter submits the buffer when the parser accepts it or finds invalid input. If the
+parser needs more input, Enter inserts a newline, regardless of cursor position. For
+example, an unclosed closure needs another line, but a bare function name or partial
+application is a complete expression. The editor never calls a function to decide
+whether the entry is complete.
 
-Alt-Enter and Ctrl-J insert a newline explicitly. Shift-Tab only selects a previous
-completion. The Alt binding uses the ordinary ESC-prefixed sequence. Help lists these
-actions; no backslash continuation rewrites source text.
+In the rich editor, Alt-Enter or Ctrl-J always inserts a newline. Newlines preserve
+the text and indentation the user entered. A syntax error restores the submitted
+buffer for editing. A runtime error leaves earlier effects in place and returns to a
+fresh prompt. Each submission is one history item, subject to the [history rules](#history-and-recovery).
 
-Newlines use Reedline's native editing behavior and do not rewrite indentation or string
-contents. One complete submitted entry is one history item and one execution boundary.
-
-`--check` parses and structurally validates a file, `-c` source or stdin without
-creating a session, evaluating code or resolving imports. It is not static type checking.
-`--format` prints conservative two-space structural indentation and removes exterior
-horizontal whitespace; it preserves comments, tokens and multiline literal contents.
-It writes stdout, never the input file. Both commands reject invalid syntax, and neither
-accepts interactive configuration or script arguments.
+`--check` parses and structurally validates a file, `-c` source or stdin. Type errors
+that depend on evaluation can still occur when the program runs. `--format` prints
+source with two-space structural indentation, trims exterior horizontal whitespace and
+preserves comments, tokens and multiline literal contents. Both modes skip evaluation
+and import loading. They reject invalid source and script arguments. Formatting writes
+to stdout, leaving the source file intact.
 
 ## Familiar terminal controls
 
-Use one fixed key set built around navigation keys, familiar terminal shortcuts, and a
-few aliases. Copy and paste remain terminal-emulator actions. There are no alternate
-editing modes or configurable keymaps.
+The rich editor uses Reedline's Emacs bindings with the following Rill shortcuts.
+Copy and paste are handled by the terminal emulator.
 
 | Action                                        | Default input                                    |
 | --------------------------------------------- | ------------------------------------------------ |
@@ -93,33 +85,29 @@ suspend meaning; undo has a separate binding.
 
 ## Prompt and external editing
 
-The rich prompt shows escaped session PWD, the last unsuccessful entry's status and
-a stopped-job count, followed by `rill>`. Metadata is snapshotted before reading;
-prompt rendering performs no evaluation or filesystem traversal. PWD display is bounded
-to 160 scalars. Ctrl-C records status 130; a successful entry clears the failure marker.
+The rich prompt shows the session's PWD followed by `rill>`. A nonzero exit status
+and a count of stopped jobs appear when applicable. The shell takes the first 160
+Unicode scalars of the displayed PWD and escapes control characters. Ctrl-C records
+status 130. The next successful entry clears the status marker.
 
-Ctrl-O opens a private temporary `.rill` file with VISUAL, then EDITOR, then `vi`.
-Each variable denotes one executable name or path, not a command line to interpret;
-use an executable wrapper when arguments are needed. The editor runs in the foreground
-with ordinary terminal ownership. A successful exit reads the saved regular UTF-8 file,
-including atomic replacement, into the buffer without submitting it. Failure retains
-the original buffer. Stop/resume suspends and resumes this modal editing transaction together with
-the shell. The saved entry has the same 1 MiB submission limit. Temporary files and the
-child process are owned until editing finishes.
+Ctrl-O writes the buffer to a `.rill` file in a private temporary directory. The shell
+runs the executable named by VISUAL, falling back to EDITOR and then `vi` when a
+variable is unset. Use an executable wrapper if the editor needs extra arguments.
+The editor receives the temporary filename and owns the terminal while it runs.
+On a successful exit, Rill reopens the temporary pathname so editors that save by
+atomic replacement work too. The saved file must be regular, valid UTF-8 and at
+most 1 MiB. Its text replaces the buffer for further editing. An error leaves the
+original buffer available. Stopping the external editor suspends this editing session
+until the shell resumes it.
 
 ## Paste and input limits
 
-On the rich terminal profile, bracketed paste is one insertion transaction. Its contents
-are not interpreted as shortcuts, completion requests, or submit keys. CRLF and lone CR
-are normalized to LF at this terminal-input boundary; no such normalization applies to
-files, strings, argv, or process data. Other control bytes remain source data; invalid
-source receives a diagnostic. Reedline owns their appearance while editing and recalling
-history. Rill does not promise a separate escaped editor display with exact cursor
-mapping.
-
-Reedline and Crossterm own paste buffering, decoding, undo and key-sequence recognition.
-Rill uses their native APIs without patches. Large input can consume memory before
-submission validation; there is no incremental paste limit or bounded undo guarantee.
+A bracketed paste inserts its contents into the rich editor as one edit. An embedded
+newline remains in the buffer until submission. Characters that normally invoke
+shortcuts are inserted literally. At this input boundary CRLF and lone CR become LF.
+Files, arguments and process output retain their original bytes. Reedline and Crossterm
+handle paste buffering, decoding, undo and key sequences. A large paste can consume
+memory before the submission limit applies.
 
 | Resource                        | Policy                                                                    |
 | ------------------------------- | ------------------------------------------------------------------------- |
@@ -145,25 +133,17 @@ field metadata. Initializers are never run, so unpublished local values have no 
 suggestions. Field completion inspects materialized Records and nominal payloads;
 it never calls a function.
 
-Filesystem completion begins on explicit Tab. A short-lived helper process receives a
-bounded query and returns bounded candidates. A result expires after 200 ms; the
-supervisor cancels/reaps the worker without waiting inside the editor. At most one
-worker may remain unreaped, so a slow filesystem cannot accumulate helpers. Reedline
-owns menu generations; Rill binds each reply to its complete buffer/cursor origin,
-discards superseded replies and replaces the completer between entries. Stale results
-must not open a menu, replace newer text or move its cursor.
+Tab requests filename completion where a path is expected. The shell gives its
+filesystem helper a 200 ms deadline and cancels superseded requests. At most one
+helper is active or awaiting reaping. A reply applies only to the buffer and cursor
+position that requested it. It is discarded when either changes.
 
-A single candidate is accepted immediately. Completed arguments receive a trailing
-space at buffer end. Directory candidates keep the quoted prefix open so the next
-component remains in the same argument; complete a file or close the quote explicitly.
-Path completion includes dangling symlinks and follows links to directories for continuation.
-Native non-UTF-8 paths use complete Bytes/Path expressions instead. Candidate labels show
-escaped paths independently of the source inserted into the buffer.
-
-Completed insertion must round-trip to the intended value or exactly one command argument,
-including spaces, quotes, `$`, wildcard characters, and non-UTF-8 paths. Use this
-language's quoting or explicit Bytes/Path expression syntax, not a POSIX-shell quoting
-routine. Do not accept arbitrary code suggested by filesystem contents.
+The editor accepts a single candidate immediately. At the end of the buffer it appends
+a space after a completed file. A quoted directory at the end stays open so the next
+component is part of the same argument. The candidate list includes dangling symlinks
+and follows links to directories for continuation. The displayed label escapes path
+bytes for the reader. The inserted text uses Rill quoting, or a Bytes or Path expression
+for non-UTF-8 names, so even spaces, quotes and dollar signs survive as filename data.
 
 While editing, the coordinator handles signals, child state, deadlines and owned I/O.
 Reedline owns repaint scheduling. Plain color mode skips highlighting; large input may
@@ -177,12 +157,9 @@ Color has no semantic role and never replaces useful wording; there is no markup
 or theme language. [Platform](platform.md#terminal-profile-and-color) defines capability
 detection and color precedence.
 
-Rill escapes control and bidirectional-formatting characters in diagnostics, completion
-labels and automatic value summaries. Raw editor buffers, native history navigation and
-hints follow Reedline's rendering behavior; a source-to-display remapping layer is
-outside the accepted native-editor scope. Reedline, Ariadne and Rill tables use their
-owning libraries' layout services. Explicit byte/text writes and external program output
-remain unchanged.
+Diagnostics, completion labels and automatic value summaries escape control and
+bidirectional-formatting characters. Reedline renders the editable buffer, native
+history navigation and hints. Explicit text and byte writes preserve the supplied data.
 
 Diagnostics carry an error kind, message, optional source range and cleanup notes. The
 CLI renders them; evaluators and codecs never print into a pipeline. Completion
@@ -193,15 +170,16 @@ Messages use concise English and public type/function names, with an actionable
 correction when known. Structural previews show up to eight elements or fields, four
 levels of nesting, and sixteen bytes; ellipses mark abbreviation.
 
-A Record displays as field/value rows. A nonempty List displays at most 100 rows; record
-rows use up to eight field names from the first row when all displayed records have
-the same field count and contain those names. Heterogeneous shapes use structural cells;
-other Lists use index/value rows. Tables fit the terminal width, capped at 240 cells,
-and mark omitted rows or fields; long cells are abbreviated.
+A Record displays up to 100 field/value rows. A nonempty List displays up to 100
+items. For a List of Records, the first item supplies up to eight column names. All
+displayed items must be Records with the same field count and those named columns.
+Otherwise the table shows indices and values. Tables use up to 240 terminal cells
+and indicate omitted rows or fields with an ellipsis or a count.
 
-A returned Stream displays each non-Unit item as a structural preview as it arrives,
-then finishes cleanup before publication. It does not materialize rows to build a table.
-Display is not serialization; explicit output functions preserve their data.
+A returned Stream displays each non-Unit item as it arrives and finishes cleanup before
+publication. Functions display their remaining parameters, and a JobPlan displays a
+description. Use `write_bytes`, `write_text` or `to_json` when output must have a
+specific representation.
 
 Shell-owned job notifications and relayed output use a coordinated clear/write/redraw
 operation that preserves the edit buffer, cursor, and viewport. Direct inherited output
@@ -210,10 +188,11 @@ arbitrary program escape sequences. Ctrl-L restores its own editing area.
 
 ## History and recovery
 
-History uses Reedline's native file backend, including its synchronization, multiline
-encoding and consecutive-duplicate policy. Submitted nonempty entries, including failed
-submissions, are eligible. A leading ASCII space uses Reedline's memory-only exclusion;
-only the latest excluded entry is retained for recall.
+The rich editor keeps up to 10,000 entries in Reedline's file-backed history. A
+nonempty submission is eligible even when evaluation fails. Consecutive identical
+entries are stored once. An entry beginning with an ASCII space is available only
+in memory, and only the latest such entry is kept for recall. Plain input uses no
+history backend.
 
 The backend encodes newlines with the marker `<\n>` and reads line endings as LF or
 CRLF. Entries containing that literal marker or ending in a carriage return are
@@ -224,8 +203,5 @@ backend's native format; Rill maintains no custom history codec or compatibility
 Use the private XDG state location and permissions specified in [platform](platform.md).
 Unavailable storage reports a notice and keeps in-memory editing usable.
 
-Every controlled editor exit disables enabled terminal modes and restores the saved
-attributes. Terminal/job state is owned by the session, not by a GC finalizer or editor
-destructor invoked at an unpredictable time. Recheck foreground ownership before
-resuming raw input after suspension. A restored prompt must remain usable after
-cancellation, resize, job stop/resume, or a program that changed termios.
+Before handing the terminal back or suspending, the session restores its saved
+attributes. It checks foreground ownership before resuming raw input after suspension.

@@ -1,16 +1,16 @@
 import "std:seq" as seq
 
-## Open a regular file as a scoped stream of Bytes; paths resolve at opening.
+## Open a regular file in the session directory and stream its bytes on demand.
 fn read_file file = __stream ["read_file", file]
 
 fn read_bytes_with options file = read_file file |> seq.collect_bytes_with options
 
 let read_bytes = read_bytes_with {}
 
-## Truncate a regular file and consume Bytes chunks into it; writes are not atomic.
+## Truncate a regular file and write Bytes chunks in order. Earlier writes survive a failure.
 fn write_file file input = __stream ["write_file", file, input]
 
-## Append Bytes chunks to a regular file; close it before returning.
+## Append Bytes chunks to a regular file and close it before returning.
 fn append_file file input = __stream ["append_file", file, input]
 
 ## Stream directory metadata without following entry symlinks.

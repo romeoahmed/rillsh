@@ -1,9 +1,8 @@
 # Language
 
-Rill is a strict, dynamically typed functional language with explicit shell effects.
-Functions, immutable data and reusable process plans share one expression language.
-[Execution](execution.md) defines command arguments, redirection, jobs, streams and
-I/O; [interaction](interaction.md) defines submission and presentation.
+Rill evaluates expressions strictly, in a defined order. Bindings are immutable and
+lexically scoped. A function can return a value, perform effects, or do both.
+Types are checked at runtime. Only Bool values can serve as conditions.
 
 ```rill
 fn double value = value * 2
@@ -17,9 +16,11 @@ stream listing
   |> collect
 ```
 
-Evaluation is ordered and strict. Bindings are immutable and lexically scoped;
-functions may perform effects. There is no implicit text conversion, truthiness,
-laziness or evaluation of String contents as code.
+The value pipe `|>` passes the result on its left to the function on its right.
+The first pipeline computes an Int. The second starts an external command and
+collects its output as a List of Records. [Execution](execution.md) describes the
+process and stream operations. [Interaction](interaction.md) covers how the shell
+reads an entry and displays its result.
 
 ## Source and statements
 
@@ -62,11 +63,12 @@ recursion and short-circuit sequence operations.
 - A function value or partial application is complete input. `f` and `x` on separate
   lines are separate statements; parenthesize a multiline application.
 
-The whole script, module or submitted entry is parsed and structurally validated
-before any statement executes. Results are Complete, Incomplete or Invalid with byte
-ranges; EOF makes Incomplete an error. Unused functions and unselected branches still
-undergo structural validation. Name resolution, nominal identity and runtime values
-are separate concerns. Parsing never evaluates code or consults callable arity.
+Before execution, the parser checks the syntax and binding structure of the entire
+script, module or submitted entry, including unused functions and unselected branches.
+In the editor, a diagnostic at an unfinished construct can request another line. At
+EOF, the same unfinished construct is an error. Diagnostics locate the problem by
+byte range in the original source. Name lookup and function application occur during
+evaluation.
 
 ## Values and literals
 
@@ -102,12 +104,12 @@ Adjacent literals do not concatenate implicitly.
 
 ### Arithmetic, order and equality
 
-`+`, `-` and `*` require operands of the same numeric kind. `/` requires Floats;
-`div a b` and `rem a b` operate on Ints, truncating toward zero with the dividend's
-sign for the remainder. Overflow, division by zero and non-finite results raise errors.
-Use `int` or `float` to cross numeric kinds. `+` also concatenates two Strings without
-coercion; List and Bytes concatenation uses `concat`. There is no bit-shift syntax.
-`sum` requires a homogeneous numeric sequence and returns Int zero for empty input.
+Arithmetic operands must have the same numeric kind. `+`, `-` and `*` accept Ints or
+Floats. `/` takes two Floats. For Ints, `div a b` truncates the quotient toward zero,
+and `rem a b` gives the remainder with the dividend's sign. Overflow, division by zero
+and non-finite results raise errors. Use `int` or `float` to convert between kinds.
+`+` also concatenates two Strings. Use `concat` for two Lists or two Bytes values.
+`sum` requires one numeric kind throughout and returns Int zero for empty input.
 
 Ordering accepts the same numeric kind or two Strings. Strings use Unicode scalar
 lexicographic order, without locale collation. Other sorting requires an appropriate
@@ -167,11 +169,10 @@ applications. A later parameter may shadow an earlier parameter; each individual
 must bind unique names. Applying a non-function fails at that application. There are no variadic,
 default or named-call arguments.
 
-Library functions usually place configuration before data: `map f items`, `take n items`
-and `starts_with prefix text`. Arithmetic keeps operand order: `subtract a b` is
-`a - b`; use `{ x => x - 1 }` to subtract one. Binding pure configuration, such as
-`let collect = collect_with {}`, does not perform the eventual operation; this is not
-a general license to move effectful applications.
+Library functions usually take configuration before data. For example, `take 3`
+returns a function you can apply to a List or Stream. Arithmetic keeps operand order.
+`subtract a b` means `a - b`, so `{ x => x - 1 }` subtracts one from its input.
+Partial application still evaluates the argument you supply at that point.
 
 ### Lexical scope and recursion
 
@@ -281,9 +282,11 @@ let point = Point {x: 3, y: 4}
 let answer = Outcome.Completed {value: 42}
 ```
 
-An anonymous Record is structural. `struct` declares a nominal product; `enum` declares
-a closed sum of nominal products. Fields are dynamically typed; declarations specify
-shape, not static types or business invariants.
+A `struct` declares a type with one constructor. An `enum` declares a type with a
+fixed set of constructors. Together these are Rill's algebraic data types (ADTs).
+Each constructor specifies its field names. The values in those fields can have any
+Rill type. Matching a constructed value checks the constructor's identity as well
+as its fields.
 
 - Nonempty constructors are unary functions accepting one anonymous Record with exactly
   the declared keys, in any input order. Declarations have ordered, unique field names.
@@ -325,10 +328,12 @@ match answer of {
 }
 ```
 
-`match` evaluates the subject once, tries arms in order, completes structural matching,
-then evaluates the guard. Guards require Bool. False tries the next arm; errors
-propagate. Guard effects are not rolled back. Failed-arm bindings do not escape.
-No match raises MatchError; exhaustiveness and redundant arms are not statically checked.
+`match` evaluates the subject once and tries arms in source order. When a pattern
+matches, its bindings are available to that arm's guard and body. A guard must
+produce Bool. A false guard advances to the next arm, an error propagates, and any
+effects of the guard have already happened. Bindings stay in the arm. If no arm
+matches, evaluation raises MatchError. Rill does not check exhaustiveness or
+redundancy statically.
 
 The same patterns serve `match`, `let` and function parameters:
 
@@ -371,21 +376,16 @@ let greeting = plan { ^printf "%s\n" $message | ^cat }
 run greeting
 ```
 
-`^` selects an external executable. Command words are literal; `$name` or `$(expression)`
-contributes one String, Path or Bytes argument, and `...$name` or `...$(expression)`
-spreads a List. No implicit splitting, globbing or interpolation occurs. The process
-pipe `|` connects command stages; the value pipe `|>` applies functions.
+A command statement begins with `^` and runs an external executable. Unquoted words
+are literal arguments. `$message` inserts one argument even when the string contains
+spaces. `|` connects processes, while `|>` applies a function to a value.
 
-A command is a statement. `plan { ... }` makes one external pipeline an expression:
-arguments and redirect paths evaluate at construction, but described processes and
-redirect files open at launch. Embedded expressions can themselves have effects.
-Plans are reusable values; each launch gets a distinct job. Command statements use the
-standard checked runner even if a local name shadows `run`.
-
-Use `run` for checked foreground execution, `execute` for a foreground report,
-`capture` for bytes and a report, `stream` for stdout Bytes, or `start` for a background
-Job handle. Cross between process bytes and values explicitly. The complete grammar,
-launch timing, status and cleanup contracts belong to [execution](execution.md).
+`plan { ... }` turns a pipeline into an expression. Rill evaluates argument and
+redirection expressions while constructing the plan. Launching the plan starts the
+processes and opens the files. A local binding named `run` affects explicit calls to
+that function. Command statements always use the built-in checked runner. See
+[Commands and plan construction](execution.md#commands-and-plan-construction) for
+spreading, quoting and per-stage settings.
 
 ## Errors and cancellation
 
@@ -445,8 +445,9 @@ export {normalize, convert: normalize, Point: geometry.Point}
 
 Imports use literal paths at top level. Relative paths resolve against the importing
 file, or the entry's working directory for a REPL source. `std:` selects only bundled
-modules. File modules must be regular files; directories, FIFOs and devices fail with
-IOError. There is no network import, package registry, directory search or hot reload.
+modules. File modules must be regular UTF-8 files of at most 16 MiB. Opening a
+directory, FIFO or device as a module raises IOError. Imports use the literal path
+or bundled name. There is no search path or hot reload.
 
 A source has at most one top-level export table. An omitted or empty table exports
 nothing. Entries select existing bindings or namespace fields; aliases choose public
@@ -467,16 +468,16 @@ curried interfaces and exports; runtime primitives own representation access, ch
 conversions, codecs and OS effects. The private bootstrap namespace is inaccessible
 to user code. There is no dynamic native-code loader or second function dispatch path.
 
-The prelude exposes common functions plus `core`, `seq`, `text`, `fs`, `process` and
-`json` namespaces. `std:core` owns the shared Option/Result/Control/Error descriptors.
-Configurable `_with` variants and specialized helpers use qualified names, including
-`seq.produce`, `seq.CloseReason`, `text.byte_length`, `text.scalars` and `text.path_bytes`.
-The predicates `starts_with` and `ends_with` remain common unqualified operations.
-Import `std:option`, `std:result` and `std:test` explicitly. Missing language names never
-fall back to PATH lookup.
+Every standard session starts with the prelude in scope. It exports common functions
+and the namespaces `core`, `seq`, `text`, `fs`, `process` and `json`. Use a namespace
+for configurable operations such as `seq.collect_with` or specialized helpers such as
+`text.path_bytes`. `std:core` supplies the shared Option, Result, Control and Error
+types. Import `std:option`, `std:result` and `std:test` explicitly. A missing lexical
+name raises an error, even when an executable of the same name is on PATH.
 
-[Execution](execution.md#core-library-contracts) owns sequence, file, process, stream and
-JSON contracts and materialization limits. The pure value/text surface is summarized here:
+For sequence, file, process and JSON operations, see the
+[execution reference](execution.md#core-library-contracts). The following functions
+operate on individual values or materialized collections.
 
 | Operations                                               | Contract                                                                |
 | -------------------------------------------------------- | ----------------------------------------------------------------------- |
@@ -497,12 +498,14 @@ JSON contracts and materialization limits. The pure value/text surface is summar
 | `trim string`                                            | Trim ASCII space, HT, LF, CR, FF and VT                                 |
 | `text.path_bytes path`                                   | Exact native Path bytes without display escaping                        |
 
-An empty replacement pattern inserts at Unicode scalar boundaries and both ends.
-`parse_int` and `parse_float` consume a whole String using JSON decimal syntax, without
-trimming or locale conversion. Reject leading `+`, leading zeros, whitespace, trailing
-junk, NUL, NaN and infinity. `parse_int` additionally rejects fraction/exponent forms.
-Invalid syntax raises DecodeError; Int range or Float overflow raises ArithmeticError.
-`parse_float` may round precision. Use `trim` explicitly for line-oriented data.
+`replace "" replacement text` inserts `replacement` before, between and after the
+Unicode scalars in `text`. For example, `replace "" "." "ab"` yields `".a.b."`.
+
+`parse_int` and `parse_float` require the whole String to match a JSON decimal number.
+Leading `+`, extra leading zeros, whitespace, trailing characters, NaN and infinity
+are invalid. `parse_int` also rejects a fraction or exponent. Invalid syntax raises
+DecodeError. An integer outside the Int range or a Float overflow raises ArithmeticError.
+A finite Float may be rounded. Use `trim` before parsing if whitespace is expected.
 
 Both Option and Result modules export `map`, `bind`, `unwrap_or` and `unwrap_or_else`,
 with the callback/default before the container. `map` transforms Some/Ok, preserving
@@ -512,10 +515,10 @@ other returns raise TypeError. None/Err skips the callback and passes through un
 None/Err, passing Unit for None and the error payload for Err. These are ordinary Rill
 functions, with no special call or exception syntax.
 
-`help value` returns a String describing its kind or remaining parameters without
-invoking it. Consecutive `##` lines immediately preceding a named function supply help
-text; they remain ordinary source comments. Aliases and partial applications preserve
-documentation. Anonymous functions still expose their parameters.
+`help value` describes a value without invoking it. For functions it lists the
+remaining parameters and any documentation. Place consecutive `##` lines directly
+above a named function to supply help text. The first line also appears in completion
+suggestions. Aliases and partially applied functions retain the original documentation.
 
 `std:test` exports `assert`, `assert_equal` and `assert_error` for ordinary Rill scripts.
 Success returns Unit, failed assertions raise AssertionError and cancellation propagates.

@@ -106,7 +106,8 @@ pub enum LaunchMode {
     },
 }
 
-/// A launch barrier keeps the first group member alive until every stage has joined.
+/// An owned pipeline and its process group. After completion, call [`Self::reap`]
+/// to release the group leader. [`Self::cancel`] terminates and reaps a live job.
 #[must_use = "a job must be explicitly finished or cancelled"]
 pub struct Job {
     children: Vec<(Pid, Option<Termination>, bool)>,
@@ -125,10 +126,12 @@ pub struct Job {
 }
 impl Job {
     /// Start gated helper processes with evaluated byte arguments and ordered redirects.
-    /// The caller transfers terminal ownership before calling `commit`.
+    /// For a foreground terminal job, hand off the terminal before [`Self::commit`].
     ///
     /// # Errors
-    /// On setup failure, all previously started helpers are killed and reaped.
+    /// Reports invalid launch arguments or a failure to create pipes or helpers.
+    /// If spawning fails partway through, this method cancels the partial job.
+    /// Child-side setup and exec failures are reported by [`Self::commit`].
     pub async fn prepare(
         launcher: &Path,
         plan: &Plan,
@@ -375,7 +378,7 @@ impl Job {
             }
         }
     }
-    /// Drain all available child states; notifications are wakeups rather than event counts.
+    /// Observe child state without blocking. A single signal may cover several changes.
     ///
     /// # Errors
     /// Reports unexpected child observation errors.
@@ -557,7 +560,8 @@ impl Job {
             matches!(status, Some(Termination::Signaled(signal)) if *signal == Signal::INT.as_raw())
         })
     }
-    /// Observed terminations in pipeline order. A live stage has no status yet.
+    /// Observed terminations in pipeline order. A stage has no status here until
+    /// its exit or signal death has been observed by [`Self::poll`] or [`Self::wait`].
     pub fn terminations(&self) -> impl ExactSizeIterator<Item = Option<Termination>> + '_ {
         self.children.iter().map(|(_, status, _)| *status)
     }

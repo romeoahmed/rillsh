@@ -15,6 +15,7 @@ pub use machine::{Step, Task};
 #[collect(no_drop)]
 pub struct Token<'gc> {
     pub owner: u64,
+    /// Aliases share this slot. Taking the source transfers it to the consumer.
     pub source: Option<Source<'gc>>,
 }
 pub fn token<'gc>(mc: &Mutation<'gc>, owner: u64, source: Source<'gc>) -> Value<'gc> {

@@ -3,7 +3,7 @@ let {Option, Control, some, ..} = core
 
 enum CloseReason {Exhausted, Closed, Cutoff, Failed {error}, Cancelled}
 
-## Create a scoped producer with acquire, step and release callbacks.
+## Acquire state on first demand, step to yield items, and release acquired state on cleanup.
 fn produce protocol = __stream ["produce", protocol]
 
 fn length items = __pure ["length", items]
@@ -50,7 +50,7 @@ fn map transform items =
     loop items []
   }
 
-## Flatten callback results in order: Lists require Lists; Streams accept either category.
+## Flatten in order. List input requires List results. Stream input accepts Lists or Streams.
 fn flat_map transform values =
   if __pure ["is_stream", values] then __stream ["flat_map", transform, values]
   else do {
@@ -88,18 +88,25 @@ fn sum items = do {
   }
 }
 
+## Read whichever input stream is ready, preserving the order within each input.
 fn merge inputs = __stream ["merge", inputs]
 
+## Pull one item per stream from left to right. Stop when the shortest input ends.
 fn zip inputs = __stream ["zip", inputs]
 
+## Yield a nonempty Bytes value as one stream item. Empty Bytes yields no items.
 fn chunks value = __stream ["chunks", value]
 
+## Collect stream items into a List within the max_items and max_bytes limits.
 fn collect_with options input = __stream ["collect", options, input]
 
+## Join a stream of Bytes into one Bytes value within the max_bytes limit.
 fn collect_bytes_with options input = __stream ["collect_bytes", options, input]
 
+## Close a stream and finish its cleanup without requesting another item.
 fn close input = __stream ["close", input]
 
+## Return a stably sorted List. Evaluate the key once per item in input order.
 fn sort_by_with options key items = do {
   let items =
     if __pure ["is_stream", items] then collect_with options items else items
@@ -116,7 +123,7 @@ let collect = collect_with {}
 
 let collect_bytes = collect_bytes_with {}
 
-## Accumulate until Control.Stop; close any unconsumed stream input.
+## Fold in order until the input ends or the callback returns Control.Stop with the result.
 fn fold_until step initial items =
   if __pure ["is_stream", items] then
     __stream [

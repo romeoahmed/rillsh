@@ -1,4 +1,4 @@
-## Describe a value without calling it; functions include remaining parameters and documentation.
+## Describe a value. For a function, show its remaining parameters and help text.
 fn help value = __pure ["help", value]
 
 enum Option {None, Some {value}}

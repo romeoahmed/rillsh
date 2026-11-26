@@ -1,4 +1,4 @@
-//! Check immutable completion data; the launcher, not check, selects the failing stage.
+//! Interpret a `JobReport` using the failing stage already recorded in its `failure` field.
 use crate::{Error, value::Value};
 use gc_arena::Gc;
 

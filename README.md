@@ -1,6 +1,8 @@
 # Rill Shell
 
-A functional shell with structured data pipelines and reusable job plans
+Rill is a functional shell for Linux and macOS. Use `|` to connect external
+processes and `|>` to pass a value to a function. For example, this pipeline prints
+`[1,2,3]`:
 
 ```rill
 stream plan { ^printf "%s\n" "3" "1" "2" }
@@ -11,59 +13,48 @@ stream plan { ^printf "%s\n" "3" "1" "2" }
   |> write_bytes
 ```
 
-Output: `[1,2,3]`. The command produces bytes; `lines` and `parse_int` turn them into
-values. Ordinary functions sort those values, and JSON encoding returns bytes to stdout.
+`printf` writes bytes. `lines` decodes them into a stream of strings, and `map`
+parses each string as an integer. `sort_by` collects and sorts the integers before
+`to_json` encodes the list for stdout.
 
-**Under development.** Rill has its own language and does not run POSIX shell scripts.
-Its interactive editor supports multiline input, completion, persistent history and
-color. A Tree-sitter grammar is available for editor integration.
-
-## Why Rill
-
-- **Explicit composition.** `|` connects process bytes; `|>` passes values to functions.
-  Text, JSON, paths and bytes cross those boundaries through ordinary functions.
-- **Reusable functions.** Currying, lexical closures, pattern matching, immutable
-  records and proper tail calls support small, composable programs.
-- **Reusable plans.** Describe a pipeline once, then run it, capture its output, stream
-  its data or start it in the background. Inspect completion through structured reports.
-- **Predictable arguments.** No implicit word splitting, globbing or interpolation
-  inside quotes. Conversions and arithmetic failures are explicit.
-- **Owned streams.** Lazy transforms respect demand; early termination closes upstream
-  resources. Custom producers define acquisition, step and release callbacks.
+Rill is under development. It has its own syntax. Existing POSIX shell scripts
+require their own interpreter.
 
 ## Build and try
 
-Use current stable Rust on Linux or macOS. From the checkout:
+Build with current stable Rust and start the interactive shell from the checkout.
 
 ```sh
 cargo build --release --locked
 target/release/rillsh
 ```
 
-Run a command or script from your existing shell:
+At the prompt, enter `[1, 2, 3] |> sum` to see `6`. A script writes output explicitly.
+From your current shell, try a command or run a saved Rill file:
 
 ```sh
-target/release/rillsh -c '^printf "%s\n" "hello"'
+target/release/rillsh -c 'print (string ([1, 2, 3] |> sum))'
 target/release/rillsh example.rill argument
-target/release/rillsh --check example.rill
-target/release/rillsh --format example.rill
-target/release/rillsh --help
 ```
 
-Install with `cargo install --path crates/rillsh --locked`. The standard library is
-embedded; the executable does not need the checkout at runtime.
+Use `--check FILE` to validate source or `--format FILE` to print formatted source.
+Both accept stdin as well. To install the shell, run
+`cargo install --path crates/rillsh --locked`. The executable includes the standard
+library.
 
 ## A small tour
 
-External commands start with `^`. A substitution contributes one argument, even when
-it contains spaces:
+An external command starts with `^`. A quoted word or scalar substitution supplies
+one argument, including any spaces. A process pipe connects stdout to the next
+stage's stdin.
 
 ```rill
 let message = "hello world"
 ^printf "%s\n" $message | ^cat
 ```
 
-Function calls use whitespace. Put configuration first to reuse a partial application:
+Function calls use whitespace. Applying the first argument of a two-parameter
+function returns a function that takes the second argument.
 
 ```rill
 fn larger_than limit value = value > limit
@@ -71,11 +62,12 @@ let total = [128, 1024, 4096] |> filter (larger_than 1000) |> sum
 print (string total + " bytes")
 ```
 
-This prints `5120 bytes`. Anonymous functions use `{ value => expression }`; patterns
-work in function parameters, `let` and `match`.
+This prints `5120 bytes`. The filter calls `larger_than 1000` on each value.
 
-A `plan` describes work without launching it. Every launch gets a fresh job and a snapshot
-of the current environment:
+A plan saves the evaluated arguments of a pipeline. Here `run` writes the greeting
+to the terminal and checks the exit status. `capture` launches a second job and
+returns its stdout, stderr and report. The last two lines write the captured bytes
+and check that job's status.
 
 ```rill
 let greeting = plan { ^printf "%s\n" "hello" }
@@ -85,45 +77,28 @@ write_bytes output.stdout
 check output.report
 ```
 
-Use `execute pipeline` for foreground I/O with a returned report. Use `start pipeline` and
-`wait handle` for background work; `fg`, `bg` and `cancel` control jobs. Scripts must
-wait for, foreground or cancel their background jobs before ending.
+At the prompt, leave `|` or `|>` at the end of a line to continue a pipeline. In
+the rich editor, Alt-Enter inserts a newline and Tab offers completions.
+`help map` shows the function's parameters and documentation.
 
-At the prompt, leave `|` or `|>` at line end to continue a pipeline. Enter submits
-complete input; Alt+Enter inserts a newline. Ctrl+C cancels input or foreground work.
-Ctrl+D on empty input requests exit and refuses while jobs remain live or stopped.
-Ctrl+O opens the buffer in VISUAL or EDITOR; `help map` describes a function without
-calling it. See [interaction](docs/interaction.md) for shortcuts, startup and history.
+## Reference
 
-`read_file` and `write_file` connect byte pipelines to files; `flat_map` composes
-sequential value streams.
-
-Common operations are available directly. Module namespaces expose specialized helpers,
-such as `seq.collect_with {max_items: 100}` and `text.byte_length`. `string` converts
-scalars to String; `split_nul` decodes byte streams with NUL-delimited records.
+| To learn about                                                 | Read                                                              |
+| -------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Values, functions, patterns and imports                        | [Language](docs/language.md)                                      |
+| Arguments, redirection, exit status and stream cleanup         | [Execution](docs/execution.md)                                    |
+| Starting the shell, editing a command and recalling history    | [Interaction](docs/interaction.md)                                |
+| Executable lookup, native paths, storage and terminal settings | [Platform](docs/platform.md)                                      |
+| Crates, the evaluator and ownership of Unix resources          | [Architecture](docs/architecture.md)                              |
+| Building, testing and measuring changes                        | [Development](docs/development.md) and [Testing](docs/testing.md) |
+| Standards and upstream documentation                           | [References](docs/references.md)                                  |
 
 ## Develop and contribute
 
-```sh
-cargo test --workspace --locked
-cargo doc --workspace --no-deps --open
-```
-
-Read the owning contract, update relevant tests and run the full
-[quality gate](docs/development.md#quality-gate) before submitting a change. Bug reports
-should include a minimal reproducer, expected and observed behavior, platform and Rust
-version. Keep personal paths and sensitive environment data out of reports.
-
-| Guide                                                             | Scope                                          |
-| ----------------------------------------------------------------- | ---------------------------------------------- |
-| [Language](docs/language.md)                                      | Values, functions, patterns and modules        |
-| [Execution](docs/execution.md)                                    | Commands, streams, jobs and library operations |
-| [Interaction](docs/interaction.md) · [Platform](docs/platform.md) | Invocation, editing and Unix contracts         |
-| [Architecture](docs/architecture.md)                              | Crates, ownership, GC and scheduling           |
-| [Development](docs/development.md) · [Testing](docs/testing.md)   | Build, code conventions and verification       |
-| [References](docs/references.md)                                  | Standards and library documentation            |
-
-[AGENTS.md](AGENTS.md) provides a concise guide for coding agents.
+Run the [quality gate](docs/development.md#quality-gate) before submitting a change.
+For a bug report, include a small reproducer, the expected and observed behavior,
+the platform and the Rust version. Remove personal paths and sensitive environment
+data. [AGENTS.md](AGENTS.md) summarizes the repository conventions.
 
 ## License
 

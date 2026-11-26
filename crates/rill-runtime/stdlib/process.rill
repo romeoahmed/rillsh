@@ -10,8 +10,10 @@ struct JobReport {id, stages, completion, failure}
 ## Build a reusable process plan from an executable and a List of arguments.
 fn command executable arguments = __process ["command", executable, arguments]
 
+## Connect two plans in pipeline order, preserving each stage's redirects and exit policy.
 fn pipe left right = __process ["pipe", left, right]
 
+## Resolve the directory now and use it when launching each stage of the plan.
 fn with_cwd directory pipeline = __process ["with_cwd", directory, pipeline]
 
 ## Overlay environment variables on every stage without changing session state.
@@ -23,19 +25,22 @@ fn without_env names pipeline = __process ["without_env", names, pipeline]
 ## Append an input redirect to the first stage of a plan.
 fn with_stdin file pipeline = __process ["redirect", "stdin", file, pipeline]
 
-## Append a truncating stdout redirect to the final stage of a plan.
+## Redirect the last stage's stdout to a file, truncating it at launch.
 fn with_stdout file pipeline = __process ["redirect", "stdout", file, pipeline]
 
+## Append the last stage's stdout to a file at launch.
 fn append_stdout file pipeline = __process ["redirect", "append_stdout", file, pipeline]
 
-## Append a truncating stderr redirect to the final stage of a plan.
+## Redirect the last stage's stderr to a file, truncating it at launch.
 fn with_stderr file pipeline = __process ["redirect", "stderr", file, pipeline]
 
+## Append the last stage's stderr to a file at launch.
 fn append_stderr file pipeline = __process ["redirect", "append_stderr", file, pipeline]
 
-## Append stderr-to-current-stdout duplication to the final stage.
+## Send the last stage's stderr to the destination stdout has at this point in redirect order.
 fn stderr_to_stdout pipeline = __process ["redirect", "stderr_to_stdout", (), pipeline]
 
+## Replace the exit codes accepted for the last stage with a nonempty List of codes in 0–255.
 fn accept_exit codes pipeline = __process ["accept_exit", codes, pipeline]
 
 fn set_env name value = __process ["set_env", name, value]
@@ -49,12 +54,16 @@ fn unset_env name = __process ["unset_env", name]
 
 fn args () = __process ["args"]
 
+## Return stdout and stderr as Bytes with the job report. max_bytes limits their combined size.
 fn capture_with options pipeline = __data ["capture", options, pipeline]
 
+## Launch the plan and stream its stdout as Bytes. Consuming the stream checks the job's status.
 fn stream pipeline = __stream ["stream", pipeline]
 
+## Feed a byte stream to the first stage and stream the last stage's stdout.
 fn through pipeline input = __stream ["through", pipeline, input]
 
+## Borrow standard input as a byte stream. Closing it releases the session's stdin lease.
 fn stdin () = __stream ["stdin"]
 
 fn write_stdout input = __stream ["write", input]

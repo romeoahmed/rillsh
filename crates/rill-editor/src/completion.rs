@@ -6,7 +6,8 @@ use rill_syntax::completion::{PathQuery, Query, path_query, query};
 use std::collections::BTreeMap;
 use tokio::sync::{mpsc, oneshot};
 
-/// One metadata query; dropping the reply invalidates the request without shared state.
+/// A lookup for one buffer and cursor position. Dropping the editor's receiver
+/// tells the coordinator that the reply is no longer needed.
 pub struct Request {
     pub target: Target,
     reply: oneshot::Sender<Vec<(String, String)>>,
@@ -16,7 +17,7 @@ pub enum Target {
     Paths(PathQuery),
 }
 impl Request {
-    /// Deliver owned names and their value categories to the requesting editor revision.
+    /// Deliver insertion text and descriptions to the editor that issued the request.
     pub fn respond(self, candidates: Vec<(String, String)>) {
         let _ = self.reply.send(candidates);
     }

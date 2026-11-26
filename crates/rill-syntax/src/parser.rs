@@ -16,8 +16,10 @@ use chumsky::{
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct Diagnostic {
+    /// Half-open byte range in the supplied source. It may be empty at EOF.
     pub span: Span,
     pub message: String,
+    /// The parser or lexer reached an unfinished construct.
     pub incomplete: bool,
 }
 
@@ -688,7 +690,8 @@ fn grammar<'a>() -> P<'a, Vec<Statement>> {
     .boxed()
 }
 
-/// Parse an entire entry before any of its effects can run.
+/// Parse and structurally validate all statements in `source`.
+/// The module retains `name` and the original text for subsequent diagnostics.
 ///
 /// # Errors
 /// Returns lexical, grammar, or structural binding diagnostics with byte spans.

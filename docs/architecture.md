@@ -1,8 +1,10 @@
 # Architecture
 
-Rill combines a strict functional language with explicit process and stream ownership.
-[Language](language.md), [execution](execution.md) and [interaction](interaction.md)
-define observable behavior; this document explains the implementation boundaries.
+The syntax crate parses and validates each entry. The runtime lowers the resulting
+syntax tree to bytecode and evaluates it inside a garbage-collected arena.
+When evaluation needs the operating system, it yields an owned request to the session.
+The [language](language.md), [execution](execution.md) and [interaction](interaction.md)
+references describe what a user observes at these boundaries.
 
 ## Crates
 
@@ -24,39 +26,45 @@ tree-sitter-rill          Independent editor grammar
 | `rillsh`           | Scheduling, host effects, signals, notifications, supervised helpers and foreground suspension           |
 | `tree-sitter-rill` | Generated incremental parser and queries for external tools; no execution or REPL completeness decisions |
 
-These are responsibility boundaries, not separate deployments. Finer divisions remain
-modules; tests and benchmarks live with their owning crate. The independent `fuzz/`
-workspace isolates instrumentation. Grammar files follow Tree-sitter's package layout.
+The CLI links the syntax, runtime, system and editor crates into one executable.
+External editors can use the Tree-sitter grammar independently. The independent `fuzz/` workspace builds instrumented targets separately.
 
-Syntax and system services know nothing about language heap values. The editor receives
-owned metadata snapshots. Validate values when converting them into host requests, then
-carry guarantees in types: `CString` for native strings, explicit redirect targets and
-owned descriptors. Downstream layers do not repeat that validation.
+The syntax and system crates have no dependency on the language heap. A native
+operation checks language values when it builds a host request. Command arguments
+cross that boundary as `CString`s, paths and redirects have explicit representations,
+and open descriptors have owners. The editor receives owned metadata it can retain
+after the next collection.
 
 ## Evaluation and GC
 
-Lexing fixes command/expression contexts before parser backtracking. Lowering resolves
-local reads to scope/slot indices, records constants and selects closure captures.
-Dispatch borrows immutable code; retained operands acquire ownership. Partial
-applications share captured environments and persistent argument bindings; complete
-application allocates the execution slots once. Simple bindings remain inline. Pattern
-validation still occurs at each unary application, and tail calls
-replace frames rather than growing the Rust stack.
+The lexer distinguishes command words from expression tokens before parsing begins.
+During lowering, local reads become scope and slot indices, constants enter the code's
+constant table, and each closure records the free bindings it needs. Applying one
+argument matches its parameter pattern immediately. A partial application shares its
+captured environment and earlier argument bindings. The final application allocates
+slots for the call. Tail calls replace the current frame.
 
-`gc-arena` traces values, environments and active or parked VM state. Derived tracing
-and mutation barriers preserve cycles. Arena borrows never escape into async operations,
-workers or editor channels. Quanta end before collection or host I/O. Incremental debt
-service uses the library's pacing; backing capacities add pressure through `adjust_debt`.
-Sampled debt checks can yield early, including inside allocating collection and JSON
-decode loops. These weights are neither heap limits nor pause-time guarantees.
+The arena root holds the active VM and all parked VMs. Frames, callback stacks and
+stream actions remain reachable while an evaluation waits or another entry runs.
+Mutation barriers let the collector trace changes to those graphs. At a yield, the
+runtime leaves the arena mutation callback before running collection or handing a
+request to the host.
 
-Lists use shared contiguous storage and suffix views. IndexMap preserves record field
-order. Nominal patterns look up field names in the constructor's ordered index. Construction
-shares an immutable record when its keys already follow declaration order. Record-rest matching
-marks selected positions and copies unmatched fields. Equality ignores record order, preserves nominal
-identity and checks hidden noncomparable leaves before mismatch shortcuts. Its traced
-work state batches edges and scalar buffers; union-find avoids repeatedly unfolding
-shared graphs.
+The runtime charges backing allocations through `adjust_debt` and services the debt
+with `collect_debt`. Sampled checks in allocating loops can end a quantum early.
+Fuel and allocation debt give the coordinator opportunities to run. Neither provides
+a deadline or a bound on the process's resident memory.
+
+List suffixes share the original backing array, so matching `[head, ..tail]` can
+advance through a List without repeatedly copying its tail. An `IndexMap` preserves
+record field order. Nominal constructors can share the input Record when its fields
+are already in declaration order. Record-rest patterns copy only unmatched fields
+into the rest binding.
+
+Equality first checks that all reachable values support comparison. This makes a
+hidden function an error even if two records already differ at the first field.
+Comparison then matches fields by name, checks nominal identity and uses union-find
+to avoid repeatedly expanding shared graphs. Its work queue is traced between quanta.
 
 JSON conversion, collection construction and stable sorting also retain traced state
 and spend VM fuel. JSON keeps input offsets and traced encoding cursors across collection,
@@ -67,9 +75,8 @@ synchronous; instruction fuel does not bound hashing, allocation or wall time.
 Entry bindings publish transactionally. External effects take place as the entry runs.
 Entries share a traced snapshot of the published bindings. Publication merges declarations
 into the current map and copies it only when a parked entry still holds that snapshot.
-Callback continuations share a traced module
-cache and scope-identity allocator; the active VM owns global publication and nominal
-name checks.
+Callback continuations share the module cache and the allocator for scope identities.
+The active VM checks nominal names and publishes completed declarations.
 
 ## Modules
 
@@ -85,28 +92,36 @@ initialization.
 
 ## Process launch and I/O
 
-A plan contains validated arguments and redirects. Each launch snapshots cwd and
-environment. Helpers join the job group before setup, apply ordered redirects and exec
-the target. Gates hold every target until the pipeline is ready. The coordinator owns
-barrier progress, terminal handoff and cancellation; failures close endpoints, cancel
-owned groups and reap children.
+1. The coordinator takes the session directory and environment for the launch and
+   applies each stage's overrides. It creates pipes and starts a helper for each stage.
+2. The helpers join the process group, install their descriptors and apply redirects
+   in order. Each reports readiness and waits at a gate. A terminal job also needs
+   the coordinator to hand the controlling terminal to its group.
+3. Once all stages are ready, the coordinator releases the gates. Each helper attempts
+   `exec` and reports an OS error if it fails. This distinguishes launch failure from
+   a program that successfully starts and exits with status 127.
+4. The coordinator observes child state and drains any captured output. It retains
+   the group leader's PID until cleanup can safely release the group. Failure during
+   launch also requires closing endpoints and reaping children already started.
 
-Tokio provides signals and readiness on a current-thread runtime. rustix selects
-`linux_raw` on supported Linux targets and libc on macOS; narrow libc calls cover
-facilities without a suitable API. Workers carry owned `Send` data. Blocking work must
-be joined because Tokio cannot forcibly abort it.
+Tokio drives signals and readiness on a current-thread runtime. A blocking worker
+receives owned `Send` data and must be joined once started. The `glob` helper instead
+runs in a supervised process with the session directory. It returns NUL-delimited
+native paths through the same capture and suspension machinery as an external job.
 
-Generational source handles identify OS resources. Traced stream tokens separately
-record scope authority and single-consumer transfer. Partial transport and cancellation
-state live outside the heap. Bounded channels and byte budgets provide backpressure;
-EOF does not prove successful process completion.
+A source key identifies an entry in the host's generational resource table. A Rill
+stream token records who may consume its graph. Transferring that token can leave
+the same OS operation in progress. Reads report the index in the requested selection,
+including when one source fails or reaches EOF. A nonblocking poll can also report
+that all selected sources are pending.
 
 ### Inherited output
 
 An evaluation caches one idle writer per output stream. Concurrent callbacks use
 separate active helpers, returning completed writers to the cache and reaping surplus
-helpers. Shared `bytes::Bytes` payloads cross the VM/host boundary. A frame is acknowledged
-only after reaching the inherited descriptor; partial IPC progress survives suspension.
+helpers. The VM passes a shared `bytes::Bytes` payload to the host. The helper
+acknowledges a frame after writing the payload to the inherited descriptor. A parked
+writer retains its position in the frame so resumption cannot repeat a prefix.
 
 Cancellation kills and reaps the helper. This avoids changing shared descriptor flags
 or trapping a blocking thread behind pipe backpressure. Writers move with parked
@@ -117,12 +132,18 @@ replacement or a hard cancellation deadline for filesystem I/O.
 
 ## Streams, cleanup and suspension
 
-Lazy nodes retain transforms, source state and demand. Consumers keep explicit actions
-across callbacks and host replies. Producer callbacks run in traced child scopes;
-cleanup continues after failure and attaches release errors to the original error.
-GC never releases OS resources or invokes language cleanup. Sequential `flat_map`
-registers each dynamic inner graph, retires its callbacks and resources before advancing,
-and keeps cutoff nodes reachable until cleanup finishes.
+A stream token owns a source until it is consumed. Moving the source into a transform
+invalidates aliases of the old token. Within the resulting graph each node has a
+source, and pending actions carry the state they will need when resumed. For example,
+a line decoder keeps its partial record, and `zip` keeps the elements already pulled
+for its current tuple.
+
+Producers run acquisition, step and release callbacks in a traced child scope. The
+cleanup walk collects producers and host resources reachable from the graph. An error
+in one release becomes a diagnostic and the remaining releases still run. GC reclaims
+memory only. Sequential `flat_map` also tracks its current inner graph so that cutoff
+can close it and the outer stream together.
+
 Long-running statements periodically drop consumed stream tokens and closed producers
 from the VM's cleanup lists. Frame checkpoints retain enough information to reject a
 consumed token that is still reachable from a result or binding.
@@ -133,29 +154,31 @@ and spends the enclosing quantum's fuel. Source reads, launches, capture, file w
 output and job waits yield to ready peers. Generational operation keys route replies
 and failures through nested merges. Foreground operations share one terminal lease.
 
-Completed callbacks transfer resource bookkeeping to their owner. Cutoff finishes
-already-started release callbacks before closing the graph. Cancel abandoned I/O before
-running release so it cannot race cleanup. `Engine::interrupt` and `Engine::finish`
-are driven until finalization completes; starting another entry cannot bypass it.
+A completed callback transfers its resource bookkeeping to its owner. On cutoff the
+coordinator cancels abandoned I/O before release can race it. Release callbacks that
+have already started run to completion. After `Engine::interrupt` or `Engine::finish`
+starts cleanup, the session continues to step the VM and service host requests.
 
-Suspension retains frames, host operations, capture buffers, launch-gate progress and
-terminal modes. Stop barriers observe stopped or exited children before returning to
-editing. `fg` resumes that continuation; cancellation runs its cleanup. Foregrounding a
-parked language evaluation freezes its caller too, unlike independently waiting for an
-ordinary process job.
+On an interactive stop, the session observes its owned process groups stop or exit
+before returning to the prompt. It parks the VM in the arena and saves the matching
+source table, writers, deferred operations and pending reply or wait under the same
+job ID. A partial capture or launch can then resume from where it stopped. `fg` parks
+its caller while the selected evaluation runs, then delivers the result directly to
+the caller inside the arena.
 
 ## Editor boundary
 
-Reedline owns editing and repainting; the execution parser owns completeness. Completion
-never evaluates code. Filesystem completion uses one supervised helper with bounded
-results and a deadline; replies are tied to buffer/cursor origins and discarded when
-superseded. Completed insertion denotes exactly one Rill value or command argument;
-a directory can instead leave an editable quoted prefix. Successful validation transfers
-the parsed AST to submission when the source matches exactly, avoiding a second parse.
-Partial lexical tokens retain highlighting before an unfinished or invalid token.
-Local completion reuses its lexical query and resolves AST scope at a placeholder
-expression; delimiter repair is only a fallback for unfinished input. Descriptions
-leave the runtime as bounded, escaped display text.
+Reedline reads and repaints the buffer. Rill's validator parses it with the execution
+parser. On submission, the editor can hand the cached AST to the evaluator if the
+source still matches exactly. Highlighting can use the valid token prefix even while
+a quote or expression is unfinished.
+
+For name completion the syntax crate places a placeholder expression at the cursor
+and resolves the surrounding lexical scope. For filesystem completion the coordinator
+starts a supervised helper with a deadline and bounded results. Each pending request
+and each completed suggestion list belongs to one buffer and cursor position. A new
+origin discards that state. Starting a new entry replaces the completer so old results
+cannot cross a binding publication.
 
 Plain input uses a cancellable reader and the same parser. Cancellation ends the display
 line before a fresh prompt; editing suspension restores modes and retains the buffer.

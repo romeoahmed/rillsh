@@ -5,15 +5,19 @@ use crate::{
 };
 
 pub struct Policy {
+    /// One flag per stage whose termination the policy accepts as an expected cutoff.
     pub cutoff: Vec<bool>,
+    /// Index of the rightmost stage that failed its exit policy.
     pub failure: Option<usize>,
 }
 #[must_use]
 pub fn classify(plan: &Plan, terminations: &[Termination]) -> Policy {
     classify_cutoff(plan, terminations, |_| false)
 }
-/// Classify a finalized stream, preserving failures even during explicit cutoff.
-/// The caller supplies only terminations covered by its recorded cleanup provenance.
+/// Classify stage terminations in pipeline order, including an explicit stream cutoff.
+///
+/// Supply one termination per stage. The `expected` predicate identifies stages whose
+/// termination the caller attributes to its own cutoff cleanup.
 pub fn classify_cutoff(
     plan: &Plan,
     terminations: &[Termination],

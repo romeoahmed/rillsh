@@ -1,86 +1,73 @@
 # Testing
 
-Test observable contracts and resource lifetimes. Use unit tests for local algorithms,
-integration tests for owning-crate APIs, and the real CLI/PTY for session behavior.
-Rustdoc examples cover public Rust APIs. The complete commands are in the
-[quality gate](development.md#quality-gate).
+Choose the smallest test that observes the behavior a caller relies on. A unit test
+can check how a decoder handles a final record. A CLI test can check that output
+survives cancellation. Job control needs a real controlling terminal. Run the
+[quality gate](development.md#quality-gate) for the complete workspace.
 
 ## Coverage boundaries
 
-| Owner              | Evidence                                                                                             |
-| ------------------ | ---------------------------------------------------------------------------------------------------- |
-| `rill-syntax`      | Lexical contexts, newlines, byte spans, complete/incomplete/invalid input and structural validation  |
-| `rill-runtime`     | Values, errors, currying, recursion, nominal identity, publication, imports, GC and stream lifetimes |
-| `rill-system`      | Launch snapshots, process groups, redirects, native bytes, descriptor ownership and transport        |
-| `rill-editor`      | Validation, completion origins, history policy, highlighting and color selection                     |
-| `rillsh`           | CLI effects, diagnostics, PTY editing, cancellation, stop/resume and installed execution             |
-| `tree-sitter-rill` | Corpus, query captures, execution-parser agreement and incremental/fresh-tree equivalence            |
+| Owner              | What to exercise                                                                                               |
+| ------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `rill-syntax`      | Command and expression contexts, significant newlines, byte ranges, incomplete input and structural validation |
+| `rill-runtime`     | Values, errors, partial application, nominal identity, binding publication, imports, GC and stream lifetimes   |
+| `rill-system`      | Launch state, ordered redirects, native bytes, descriptor ownership and source readiness                       |
+| `rill-editor`      | Parser-backed validation, completion origins, history persistence, highlighting and color                      |
+| `rillsh`           | Real process pipelines, diagnostics, PTY editing, cancellation and stop/resume                                 |
+| `tree-sitter-rill` | Corpus trees, query captures, agreement on shared syntax and incremental edits                                 |
 
-Keep executable fixtures in tests and corpus files. Do not read Markdown as test input
-or assert its layout, example counts or wording. Check changed documentation examples
-manually. Avoid exact allocation counts, descriptor numbers and private continuation
-counts; internal tests may inspect relative reclamation when resource lifetime is the
-behavior being tested.
+Keep executable inputs in dedicated fixtures or test code. Use rustdoc examples for
+public Rust APIs and check changed user-guide examples manually. A change in Markdown
+layout or wording should never alter test coverage.
 
 ## Effects, resources and GC
 
-Use owned tempfile fixtures and subprocess-local environment/cwd. Isolate process-global
-signal and terminal cases in subprocesses. PTY fixtures create a controlling terminal;
-missing capability is an environment failure, not a silent skip. Explicitly shut down,
-join workers and reap children; Drop remains a fallback.
+Use temporary directories and give each subprocess its own cwd and environment.
+Isolate process-wide signals and terminal state in a subprocess. PTY tests must
+acquire a controlling terminal. Report a missing capability as a test environment
+failure. Shut down workers, reap children and check the observable result.
 
-Establish progress through readiness messages or observed process state. Polling within a
-deadline is acceptable; elapsed sleep alone is not evidence. Inject failures at real
-boundaries: a closed peer, failed child setup or a raising callback. Avoid wholesale
-POSIX mocks and allocator-failure simulation.
+Wait for a readiness message, a rendered prompt or a child state transition before
+taking the next action. Use a deadline to detect lack of progress. A fixed sleep
+alone cannot establish which side of a race won. Exercise failures at the boundary
+that reports them, such as a closed peer, a failed launch or a callback that raises.
 
-Producer tests cover no demand, failed acquisition, exhaustion, cutoff, callback failure,
-nested ownership, interruption and suspension. Resource-backed fixtures prove release
-externally. Multi-input cases cover unequal inputs, duplicate identities, backpressure,
-failure routing, foreground ownership and cleanup after peer cutoff. Verify exact output
-across cancelled waits and stop/resume.
+For producers, observe acquisition, yielded items, release count and final reason.
+Include zero demand, failed acquisition, early cutoff and cancellation. In `flat_map`,
+check that the active inner source closes before the next opens. For `merge`, keep one
+input waiting while a peer becomes ready. Check order within each input and route each
+error to its originating input.
 
-GC cases collect suspended work, retain published captures and reclaim discarded cycles.
-Randomized quanta compare curried evaluation with independent arithmetic; allocating
-native operations must permit debt-driven yields. Assert final values and effects, not
-an exact instruction schedule or heap layout.
+Force collection while values are reachable only from a closure or a suspended
+continuation. Resume it and check its value or effects. A reclamation test may compare
+live object counts at equivalent checkpoints. Avoid depending on exact heap layouts,
+descriptor numbers or a particular number of VM steps.
 
 ## Properties and diagnostics
 
-Build small valid Proptest domains with strategies and `prop_map`, rather than rejecting
-most samples. Keep explicit empty, boundary and invalid regressions. Use independent
-Rust values as oracles: stable-sort properties compare key order, record-rest properties
-compare unmatched fields, and JSON properties check numbers and key order independently
-of encoding. Encoding errors retain precise paths after sibling containers and GC yields.
-Aggregation compares first-key and item order with a linear model.
-Equality laws require comparable values; merge requires per-input order,
-not a fixed interleaving. Effectful callbacks need traces, not assumed algebraic laws.
+Generate small valid inputs with Proptest strategies. An independent model makes
+a property more informative: compare stable-sort results with the expected key and
+input order, or compare a shared Rill graph with an independently expanded Rust tree.
+Include explicit empty, boundary and invalid cases. Save minimized regression seeds
+beside their tests. Keep a direct regression for a fixed bug because changing the
+strategy can change the meaning of a seed.
 
-Persist and commit minimized regression seeds beside their tests. Seeds depend on the
-strategy, so retain a direct regression for each fixed bug. Insta snapshots deliberately
-cover diagnostic wording, original source locations, Unicode columns and cleanup notes;
-other tests should prefer structured errors. Review snapshot updates; never auto-accept
-in CI.
+Use structured errors when kind, span or exit status is the contract. Use reviewed
+Insta snapshots when the wording and layout matter, including Unicode columns,
+original source locations and secondary cleanup errors.
 
-PTY assertions use rendered content and cursor state. Cover cancellation, EOF, multiline
-editing, history search, completion acceptance without execution and terminal handoff.
-Completed filename insertion must denote exactly one path/argument; exercise directory
-prefix continuation and insertion within an existing command separately. Completion
-must respect lexical scope and escape documentation without altering explicit help data.
-External-editor tests include atomic saves and acceptance
-without execution. Source-tool tests prove checking and formatting cannot run effects or
-resolve imports. Dynamic flat-map tests cover cleanup before the next inner source,
-cutoff through wrappers, failure and cancellation. Test Rill policies without
-claiming paste or undo limits that Reedline cannot enforce.
+Assert on the PTY screen and cursor for editing behavior. Accept a completion or
+history match, observe the buffer, then submit it as a separate action. Run filename
+suggestions through real commands to check the received argument bytes. For external
+editing, cover saving by atomic replacement. For source inspection, use a fixture
+with an observable effect and verify that checking or formatting leaves it untouched.
 
 ## Fuzzing and performance
 
-The isolated [fuzz workspace](../fuzz/README.md) owns AFL++ targets, domains and replay
-instructions. Fixtures supply byte arguments and observe producer writes in memory.
-AFL++ checks seeds and enforces the execution timeout. Keep minimized findings as
-ordinary regressions. Short campaigns are supplementary evidence.
+The [fuzz workspace](../fuzz/README.md) describes each input domain, its oracle and
+how to replay a seed. Keep a minimized finding as an ordinary regression where
+possible. A short campaign reports what ran within its time budget.
 
-[Criterion workloads](development.md#measurements) distinguish prepared VM execution
-from source-to-result and process pipelines. State whether setup, GC and destruction
-are timed. Optimize measured workloads while preserving effect order, demand and cleanup;
-never turn one historical measurement into a correctness requirement.
+Use the [Criterion workloads](development.md#measurements) for performance questions.
+Record whether parsing, GC, setup and destruction are timed. Keep timing thresholds
+out of correctness tests.

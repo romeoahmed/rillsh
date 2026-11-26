@@ -1,5 +1,7 @@
+## Decode one UTF-8 JSON document from Bytes or String. Duplicate object keys raise an error.
 fn from_json_with options input = __data ["from_json", options, input]
 
+## Encode a JSON value as UTF-8 Bytes within the max_bytes and max_depth limits.
 fn to_json_with options value = __data ["to_json", options, value]
 
 let from_json = from_json_with {}

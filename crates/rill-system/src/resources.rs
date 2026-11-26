@@ -1,4 +1,4 @@
-//! Generational ownership for filesystem sources; blocking work remains owned until joined.
+//! Track files, directories, process streams and pending writes by generational key.
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, statat};
 use slotmap::{SlotMap, new_key_type};
 use std::{
@@ -44,7 +44,7 @@ pub struct DirectorySource {
     path: PathBuf,
 }
 impl DirectorySource {
-    /// Open a directory relative to the supplied capability on a blocking worker.
+    /// Open a directory relative to the supplied descriptor. This call may block.
     ///
     /// # Errors
     /// Reports directory access or stream initialization errors.
@@ -85,7 +85,8 @@ impl DirectorySource {
         Ok(None)
     }
 }
-/// Open regular file data without blocking on FIFOs or acquiring a terminal.
+/// Open a regular file relative to `cwd`. Use `None` to read, `Some(true)` to
+/// append, or `Some(false)` to truncate after verifying the file type.
 ///
 /// # Errors
 /// Reports open/type failures before publishing a resource. Writes are not atomic.
@@ -218,6 +219,7 @@ impl Resource {
             .map_err(SourceError::from)
     }
 }
+/// Resources owned by one evaluation. Call [`Self::close_all`] to finish outstanding work.
 #[derive(Default)]
 pub struct Sources {
     entries: SlotMap<SourceId, Resource>,
@@ -270,7 +272,8 @@ impl Sources {
         self.entries
             .insert(Resource::Output(crate::output::Output::new(fd)))
     }
-    /// Queue one bounded chunk, or close the writer to deliver EOF.
+    /// Queue a chunk for a file or pipe writer. Pipe chunks are bounded by
+    /// [`crate::IO_CHUNK_BYTES`]. Passing `None` closes a pipe writer to deliver EOF.
     ///
     /// # Errors
     /// Rejects stale keys, non-writers, and overlapping chunks.
@@ -334,7 +337,8 @@ impl Sources {
 
     /// Poll sources in the supplied order, returning at most one item or completion.
     /// Pending reads remain owned by their resources when another input wins.
-    /// The returned index refers to `keys`; an inner `None` is that source's EOF.
+    /// The returned index refers to `keys`. An inner `None` reports EOF and retires
+    /// that key, so the caller must remove it from subsequent selections.
     /// An outer `None` means no source is ready and occurs only when `wait` is false.
     ///
     /// # Errors

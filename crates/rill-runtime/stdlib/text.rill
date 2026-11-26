@@ -1,6 +1,6 @@
 fn contains needle value = __pure ["contains", needle, value]
 
-## Replace every literal String occurrence; no regular-expression interpretation.
+## Replace each literal occurrence of the pattern in the input String.
 fn replace pattern replacement value = __pure ["replace", pattern, replacement, value]
 
 ## Return the exact native bytes of a Path.
@@ -18,13 +18,14 @@ fn starts_with prefix value = __pure ["starts_with", prefix, value]
 
 fn ends_with suffix value = __pure ["ends_with", suffix, value]
 
+## Decode UTF-8 lines across chunks. max_line_bytes counts bytes before LF, including any CR.
 fn lines_with options input = __stream ["lines", options, input]
 
 fn display_path value = __data ["display_path", value]
 
 let lines = lines_with {}
 
-## Split Bytes chunks on NUL without UTF-8 decoding; bound each record.
+## Split Bytes chunks on NUL. max_record_bytes counts the bytes preceding each delimiter.
 fn split_nul_with options input = __stream ["split_nul", options, input]
 
 let split_nul = split_nul_with {}

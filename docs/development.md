@@ -1,8 +1,8 @@
 # Development
 
-Use current stable Rust and the committed lockfiles. `rust-toolchain.toml` selects
-stable with rustfmt and Clippy. Default `cargo build` and `cargo run` select the CLI;
-`--workspace` includes every crate. Run locally; native Linux validation belongs in CI.
+Run commands from the repository root. `rust-toolchain.toml` selects current stable
+Rust with rustfmt and Clippy. The default Cargo member is `rillsh`, so `cargo run`
+starts the CLI. Use `--workspace` for changes that affect other crates.
 
 ## Quality gate
 
@@ -15,10 +15,10 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 cargo bench --workspace --no-run --locked
 ```
 
-Use `cargo test -p CRATE` for focused checks and `cargo bench --workspace -- --test`
-for benchmark smoke tests. [Testing](testing.md) describes coverage and fixture policy.
-The [grammar](../crates/tree-sitter-rill/README.md) and [fuzz](../fuzz/README.md)
-packages own their regeneration and instrumentation gates.
+During development, `cargo test -p rill-runtime --locked` exercises one crate.
+The full gate includes PTY tests that need a controlling terminal. Report which
+platform you used. The [testing guide](testing.md), [grammar package](../crates/tree-sitter-rill/README.md)
+and [fuzz workspace](../fuzz/README.md) explain their fixtures and additional checks.
 
 The test profile inherits dev. Property/snapshot engines and their RNG/diff dependencies
 use the optimization recommended by [Proptest](https://proptest-rs.github.io/proptest/proptest/tips-and-best-practices.html)
@@ -29,21 +29,20 @@ owned-resource fallback cleanup.
 
 ## Code and dependencies
 
-Keep dependency versions and internal paths in `workspace.dependencies`. Owning crates
-enable their required features; check affected crates individually to catch accidental
-feature-unification dependencies. Commit lockfiles and review licenses when upgrading.
-Reedline owns editing and history; Tree-sitter owns generated parser artifacts. Use
-upstream APIs and generators instead of patching dependencies.
+Declare versions and local crate paths in `workspace.dependencies`. Enable features in
+the crate that uses them. Check that crate on its own as well as in the workspace, since
+feature unification can mask a missing declaration. Commit lockfiles and review licenses
+when upgrading. The fuzz workspace has its own manifest and lockfile.
 
-Workspace Clippy enables `all`, `pedantic` and `nursery`. Fix findings. A scoped
-`#[expect]` needs a demonstrated false positive and a reason; stale expectations fail.
-Exact language Float equality and intentionally non-Send coordinator futures are valid
-exceptions. Worker inputs and results must remain owned and `Send`.
+Workspace Clippy enables `all`, `pedantic` and `nursery`. Fix the cause of a finding.
+For a demonstrated false positive, scope `#[expect]` to the affected item and give the
+reason. Stale expectations fail the build. For example, the coordinator can hold traced
+state on its current thread, while a blocking worker requires owned `Send` data.
 
-[Architecture](architecture.md) owns the GC, scheduling and cleanup invariants. Keep
-unsafe POSIX operations in `rill-system::sys`, with safety arguments for each boundary.
-The PTY fixture has a narrow async-signal-safe pre-exec callback. Validate at the layer
-that owns the input; carry guarantees in types instead of repeating checks downstream.
+Use the system crate's safe interfaces for Unix operations. At its unsafe boundaries,
+explain the preconditions the caller establishes, particularly for descriptor ownership
+and the fresh launch helper. The PTY fixture has a separate async-signal-safe pre-exec
+callback. [Architecture](architecture.md) describes GC roots, scheduling and cleanup.
 
 ## Measurements
 
@@ -74,24 +73,24 @@ shared CI runners provide smoke evidence, not reliable performance rankings.
 
 ## Documentation
 
-README introduces the shell and gets a user started. Specifications own observable
-behavior; architecture explains implementation. Link to the owning contract instead of
-copying it. Preserve readable pipeline layout in Rill examples and check changed examples
-manually; do not parse Markdown as test input.
+Write for the reader at the point of use. The README should get a new user to a
+working command. Put observable rules in the language, execution or interaction
+reference, and explain implementation invariants in architecture or next to the code.
+Run changed examples against the shell. Executable test fixtures live with their tests.
 
-Use `//!` for a module's purpose and ownership boundary, `///` for an item's observable
-contract, and `//` for non-obvious invariants or ordering. Document errors, cancellation,
-ownership and safety where relevant; omit empty template sections and repeated type
-signatures. Prefer intra-doc links and executable rustdoc examples. Keep prose in English
-and personal paths or host-specific setup out of tracked files.
+Use `//!` to introduce a crate or module and `///` to describe an item's contract.
+A caller needs to know who owns a resource, which errors it can report and what
+happens if an operation is interrupted. Use intra-doc links for the next API call
+and a runnable example when the order of calls matters. Keep ordinary `//` comments
+for decisions whose reason is hard to recover from the code. Write in English and
+keep host-specific setup in ignored build directories.
 
 ## CI
 
-CI checks pull requests and pushes to `main`; newer runs cancel superseded work.
-Linux and macOS run Clippy, debug/release tests, benchmark builds and installation
-checks. Formatting and rustdoc run once on Linux. Grammar and fuzz jobs run independently.
+CI checks pull requests and pushes to `main`. Newer runs cancel superseded work.
+Linux and macOS run Clippy, debug and release tests, benchmark builds and an install
+check outside the checkout. Linux also checks formatting and rustdoc.
 
-Caches stay separate by job and platform; only `main` updates them. Grammar caches its
-installed CLI, while fuzz installs AFL and its runtime together. Fuzz results stay outside
-build caches and upload as `fuzz-findings.tar.gz`, retained for seven days. Cancelled runs skip
-uploads. Release publishing is not configured.
+The grammar job regenerates the parser and checks for a diff. The fuzz job installs
+cargo-afl with its matching runtime and checks saved findings after the campaigns.
+It archives findings separately from the build cache and retains them for seven days.

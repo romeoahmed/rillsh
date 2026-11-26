@@ -1,61 +1,64 @@
 # Fuzzing
 
-This independent Cargo workspace keeps AFL++ instrumentation and its lockfile outside
-normal shell builds. Targets reset their engine for every input. Syntax and JSON reject
-inputs above 8 KiB inside the harness, including direct seed replay; the remaining
-targets use the smaller domains described below. Evaluation runs to completion;
-AFL++ detects hangs through its execution timeout, without a second instruction-count
-limit in the target:
+This workspace builds six AFL++ targets with their own lockfile. Run the commands
+below from the repository root. Each target starts with fresh evaluation state for
+each input, so a saved seed can be replayed on its own.
 
-- `syntax`: UTF-8 decoding, contextual lexing, partial highlighting spans, completion
-  boundaries, local scopes, quoted-path round trips, formatter idempotence and preservation
-  of tokens and interior newlines, parsing, validation and bytecode lowering.
-  For non-UTF-8 inputs up to 256 bytes, it evaluates the generated numeric path literal
-  and checks its native bytes or NUL rejection. Input source is never executed.
-- `json`: arbitrary byte decoding and round trips over JSON-representable values, with
-  collection between VM quanta. Only the initial decode may reject input; encoding and
-  decoding an accepted value must succeed. A leading NUL selects a document built by
-  Serde from the remaining bytes. Its decoded String and Int list must match the input
-  model. Documents enter the fixed Rill fixture as a Bytes argument.
-- `evaluation`: bounded curried recursion and list-pattern evaluation, checked against
-  independent integer arithmetic while collecting suspended state and interleaving
-  unrelated entries with parked continuations. This restricted
-  domain avoids treating an instruction budget as a native-operation or memory bound.
-- `producer`: finite demand and state transitions, cutoff versus exhaustion, and lazy
-  acquisition, with release invariants checked against an independent integer model
-  under collection. Its first two bytes select supply and demand. An optional third
-  selects a failing step. An in-memory output trace checks acquisition, release count,
-  final state and close reason, including failure before any value is yielded.
-- `lines`: chunked UTF-8 and NUL record decoding against an independent byte-record
-  model, including CRLF, final fragments, invalid encoding and line-byte limits under collection. The
-  first byte's high bit selects NUL decoding; the first two bytes select chunk size
-  (1–17) and record limit (0–64). The remaining bytes
-  are payload. Inputs contain 2–4,096 bytes. The fixture receives chunks as Bytes
-  arguments and performs no OS I/O.
-- `equality`: shared acyclic Lists/Records compared with independently expanded Rust
-  trees under collection, including reordered fields, reflexivity, symmetry and `!=`.
-  Inputs contain 2–74 bytes: two root selectors followed by up to twelve six-byte node
-  records, with three bytes per graph selecting a kind and earlier children or a leaf.
-  Reachable function leaves must raise TypeError even behind shape or value mismatches.
-  The small tree oracle has no graph memoization and requests no host effects.
+## Build, run and replay
 
-Follow [cargo-afl](https://github.com/rust-fuzz/afl.rs) for platform prerequisites:
+Install the [cargo-afl prerequisites](https://github.com/rust-fuzz/afl.rs), then build
+the instrumented targets and run a one-minute syntax campaign.
 
 ```sh
 cargo install cargo-afl --version '~0.18' --locked
 cargo afl build --manifest-path fuzz/Cargo.toml --locked
 mkdir -p fuzz/target/findings
-cargo afl fuzz -i fuzz/corpus/syntax -o fuzz/target/findings/syntax -V 60 -G 8192 -- fuzz/target/debug/syntax
+cargo afl fuzz -i fuzz/corpus/syntax -o fuzz/target/findings/syntax -V 60 -g 1 -G 8192 -- fuzz/target/debug/syntax
 ```
 
-Replace `syntax` with `json`, `evaluation`, `producer`, `lines` or `equality` for the
-other targets. Read AFL++'s host checks before running; system configuration changes are
-not part of the normal Cargo gate. Native Linux CI runs bounded campaigns with
-`AFL_EXIT_ON_SEED_ISSUES=1`; AFL++ checks the initial corpus and owns execution timeouts.
-CI also rejects saved crashes and hangs, since normal campaign completion returns zero
-even with findings. For manual reproduction, pass an exact seed on standard input to
-its built target.
+To replay one input, pass its bytes on stdin to the matching binary.
 
-Keep generated findings under `fuzz/target/`. Minimize failures and commit a normal Rust
-regression with a reviewed fixture. A short campaign is supplementary evidence, not
-proof of semantic completeness or memory safety.
+```sh
+fuzz/target/debug/json < fuzz/corpus/json/generated
+```
+
+For another campaign, change the target name, corpus, output directory and size range.
+The table gives the input sizes used in CI. AFL++ enforces the execution timeout.
+
+| Target       | Campaign input (bytes) | What constitutes a failure                                                                                                                 |
+| ------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `syntax`     | 1–8192                 | Invalid spans, a changed token or interior newline after formatting, a non-idempotent formatter, or a native path that fails to round-trip |
+| `json`       | 1–8192                 | Decoded data differs from the generated model, or an accepted value changes when encoded and decoded again                                 |
+| `evaluation` | 1–128                  | A curried recursive sum of squares disagrees with independent integer arithmetic after suspension and collection                           |
+| `producer`   | 1–3                    | Acquisition, yielded sum, final state, release count or close reason disagrees with the demand model                                       |
+| `lines`      | 2–4096                 | Decoded records or the error kind differ from splitting the original payload at its delimiters                                             |
+| `equality`   | 2–74                   | Equality on shared Lists and Records disagrees with the expanded trees, or a reachable function fails to raise TypeError                   |
+
+## How the inputs are interpreted
+
+- **Syntax.** UTF-8 source exercises highlighting, completion spans, local scope,
+  parsing, formatting and lowering. The harness never evaluates the supplied source.
+  For non-UTF-8 inputs up to 256 bytes it evaluates a generated numeric path literal
+  and checks the original bytes or the expected NUL error.
+- **JSON.** Raw bytes enter a fixed program as a Bytes argument. A leading NUL selects
+  a generated JSON array containing a string and a list of integers derived from the
+  remaining bytes. The harness checks those payloads independently before round-tripping
+  the result. Only raw input may fail the initial decode.
+- **Evaluation.** Pairs of bytes form signed little-endian integers. Some inputs also
+  park the running entry, collect its state and evaluate an unrelated entry before
+  resuming the original calculation.
+- **Producer.** The first two bytes select supply and demand. A third can select a step
+  that raises. An in-memory output trace records acquisition and release, including
+  failure before the first item and closing without any demand.
+- **Lines.** The first byte selects a chunk size of 1–17 and its high bit selects NUL
+  records instead of UTF-8 lines. The second sets a record limit of 0–64 bytes. The
+  remaining bytes are split into chunks, preceded by an empty chunk. The oracle checks
+  CRLF, unterminated records, invalid UTF-8 and limit failures under collection.
+- **Equality.** Two root selectors and up to twelve six-byte node records describe a
+  pair of acyclic graphs. Each node refers only to earlier children. The expanded-tree
+  oracle also checks reordered fields, symmetry, reflexivity and inequality.
+
+Linux CI sets `AFL_EXIT_ON_SEED_ISSUES=1` and checks the findings directories for saved
+crashes and hangs after each campaign job. A completed run can still have findings.
+Keep local results under `fuzz/target/`. Minimize a failing input, replay it and add
+a regression that exercises the same behavior through its normal API.

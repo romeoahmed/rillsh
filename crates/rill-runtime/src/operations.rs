@@ -1,4 +1,4 @@
-//! Checked scalar operations; Rill never uses Rust's implicit numeric coercions.
+//! Rill scalar operators check numeric kinds, integer overflow and finite float results.
 use crate::{
     Error,
     value::{List, Value},

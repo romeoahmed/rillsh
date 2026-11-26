@@ -1,4 +1,6 @@
-//! Reedline owns editing and repainting; Rill supplies syntax and session snapshots.
+//! Interactive line editing for Rill. [`Editor`] combines Reedline's buffer and
+//! history with Rill's parser, highlighter and completion queries. The session
+//! supplies owned metadata and regains the terminal before evaluation starts.
 pub mod completion;
 mod history;
 mod keys;
@@ -23,6 +25,7 @@ use std::{
 /// Maximum UTF-8 source bytes in one interactive entry.
 pub const ENTRY_LIMIT: usize = 1024 * 1024;
 
+/// A rich input session with a reusable buffer and parser-backed submission.
 pub struct Editor {
     line: Option<Reedline>,
     control: Control,

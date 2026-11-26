@@ -1,26 +1,30 @@
-//! Compiled Rill evaluation with explicit VM continuations and a traced heap.
+//! Evaluate Rill bytecode one scheduling quantum at a time.
 //!
-//! [`Engine::standard`] loads the embedded library; [`Engine::default`] supplies only
-//! the language core. Drive entries with [`Engine::step`], service [`Progress::Waiting`]
-//! through [`Engine::take_request`] and [`Engine::resume`], and inspect completed results.
-//! Dropping an engine does not run Rill cleanup callbacks: its owner must finish or
-//! interrupt active and parked entries before releasing their OS resources.
+//! [`Engine::standard`] loads the embedded library. [`Engine::default`] provides the
+//! language core. Begin an entry, call [`Engine::step`] until it completes, then use
+//! [`Engine::inspect`] to read the result while it is rooted in the arena.
 //!
 //! ```
 //! use rill_runtime::{Engine, Progress, value::Value};
 //!
 //! let module = rill_syntax::parse("example", "{ n => n + 1 } 41").unwrap();
 //! let mut engine = Engine::default();
-//! engine.begin(&module).unwrap();
+//! engine.begin(&module)?;
 //! loop {
-//!     match engine.step(64).unwrap() {
+//!     match engine.step(64)? {
 //!         Progress::Complete => break,
 //!         Progress::Yielded => {}
 //!         Progress::Waiting => panic!("this example has no host effects"),
 //!     }
 //! }
 //! assert!(engine.inspect(|value| matches!(value, Value::Int(42))));
+//! # Ok::<(), rill_runtime::Error>(())
 //! ```
+//!
+//! When an entry returns [`Progress::Waiting`], take the owned request with
+//! [`Engine::take_request`] and deliver its result with [`Engine::resume`]. An
+//! interrupted entry may issue further requests from release callbacks. Drive
+//! cleanup to completion before dropping the engine and its host resources.
 mod code;
 mod compiler;
 mod completion;
@@ -293,8 +297,11 @@ impl Engine {
         });
         Ok(())
     }
-    /// Take the pending owned service request. Evaluation remains suspended until [`Self::resume`].
-    /// Keep the request's operation and resources alive across scheduling or suspension.
+    /// Take the pending host request once.
+    ///
+    /// Until the host replies, stepping the engine continues to return
+    /// [`Progress::Waiting`]. Retain the operation
+    /// across suspension and deliver its outcome with [`Self::resume`].
     pub fn take_request(&mut self) -> Option<host::Request> {
         self.import_work.take().or_else(|| {
             self.arena

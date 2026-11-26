@@ -45,7 +45,8 @@ pub struct Hints<'a> {
     pub no_color: &'a [u8],
 }
 impl Hints<'_> {
-    /// Use the native editor unless TERM is absent or explicitly requests plain output.
+    /// Whether TERM permits ANSI terminal controls. The session checks dimensions
+    /// and foreground ownership separately before enabling rich editing.
     #[must_use]
     pub const fn supports_ansi(&self) -> bool {
         !matches!(self.term, b"" | b"dumb")
