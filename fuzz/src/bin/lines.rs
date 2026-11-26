@@ -1,8 +1,7 @@
 //! Compare chunked UTF-8 and NUL decoding with independent byte-record models.
-use rill_runtime::{Engine, Progress, value::Value};
-use std::fmt::Write;
+use rill_runtime::{Engine, value::Value};
 
-fn expected(data: &[u8], limit: usize, binary: bool) -> Result<Vec<Vec<u8>>, &'static str> {
+fn expected(data: &[u8], limit: usize, binary: bool) -> Result<Vec<&[u8]>, &'static str> {
     let delimiter = if binary { 0 } else { b'\n' };
     data.split_inclusive(|byte| *byte == delimiter)
         .map(|record| {
@@ -23,7 +22,7 @@ fn expected(data: &[u8], limit: usize, binary: bool) -> Result<Vec<Vec<u8>>, &'s
             if !binary {
                 std::str::from_utf8(line).map_err(|_| "DecodeError")?;
             }
-            Ok(line.to_vec())
+            Ok(line)
         })
         .collect()
 }
@@ -43,44 +42,31 @@ fn main() {
         } else {
             ("text.lines_with", "max_line_bytes")
         };
-        let mut source = String::from("items [bytes [],");
-        for chunk in data.chunks(chunk_size) {
-            source.push_str("bytes [");
-            for byte in chunk {
-                write!(source, "{byte},").unwrap();
-            }
-            source.push_str("],");
-        }
-        write!(source, "] |> {decoder} {{{option}: {limit}}} |> collect").unwrap();
+        let source = format!("items (args ()) |> {decoder} {{{option}: {limit}}} |> collect");
         let module = rill_syntax::parse("lines-fuzz", &source).unwrap();
         let mut engine = Engine::standard().unwrap();
         engine.begin(&module).unwrap();
-        loop {
-            match engine.step(64) {
-                Ok(Progress::Complete) => {
-                    let expected = expected.unwrap();
-                    engine.inspect(|value| {
-                        let Value::List(lines) = value else {
-                            panic!("decoder returned a non-list")
-                        };
-                        assert_eq!(lines.as_slice().len(), expected.len());
-                        for (value, text) in lines.as_slice().iter().zip(expected) {
-                            match value {
-                                Value::String(line) if !binary => assert_eq!(line.as_bytes(), text),
-                                Value::Bytes(bytes) if binary => assert_eq!(&bytes.0[..], text),
-                                _ => panic!("wrong decoded value kind"),
-                            }
+        let chunks = std::iter::once(Vec::new())
+            .chain(data.chunks(chunk_size).map(<[u8]>::to_vec))
+            .collect();
+        match rill_fuzz::with_args(&mut engine, 64, chunks) {
+            Ok(()) => {
+                let expected = expected.unwrap();
+                engine.inspect(|value| {
+                    let Value::List(lines) = value else {
+                        panic!("decoder returned a non-list")
+                    };
+                    assert_eq!(lines.as_slice().len(), expected.len());
+                    for (value, text) in lines.as_slice().iter().zip(expected) {
+                        match value {
+                            Value::String(line) if !binary => assert_eq!(line.as_bytes(), text),
+                            Value::Bytes(bytes) if binary => assert_eq!(&bytes.0[..], text),
+                            _ => panic!("wrong decoded value kind"),
                         }
-                    });
-                    return;
-                }
-                Ok(Progress::Yielded) => engine.collect(),
-                Ok(Progress::Waiting) => panic!("line decoder requested a host effect"),
-                Err(error) => {
-                    assert_eq!(error.kind, expected.unwrap_err());
-                    return;
-                }
+                    }
+                });
             }
+            Err(error) => assert_eq!(error.kind, expected.unwrap_err()),
         }
     });
 }

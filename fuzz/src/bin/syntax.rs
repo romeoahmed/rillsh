@@ -1,10 +1,15 @@
-//! Decode, parse, validate and lower source without executing it or importing files.
+//! Check syntax without executing input. Only numeric byte-path fixtures are evaluated.
+use std::os::unix::ffi::OsStrExt;
+
 fn main() {
     afl::fuzz!(|data: &[u8]| {
         if data.len() > 8192 {
             return;
         }
         let Ok(source) = std::str::from_utf8(data) else {
+            if data.len() <= 256 {
+                check_native_path(data);
+            }
             return;
         };
         let mut end = 0;
@@ -63,4 +68,23 @@ fn main() {
             }
         }
     });
+}
+
+fn check_native_path(data: &[u8]) {
+    let literal = rill_syntax::completion::path_source(data, false);
+    let module = rill_syntax::parse("native-path", &literal).unwrap();
+    let mut engine = rill_runtime::Engine::standard().unwrap();
+    engine.begin(&module).unwrap();
+    let result = rill_fuzz::pure(&mut engine, 32);
+    if data.contains(&0) {
+        assert_eq!(result.unwrap_err().kind, "TypeError");
+    } else {
+        result.unwrap();
+        engine.inspect(|value| {
+            let rill_runtime::value::Value::Path(path) = value else {
+                panic!("expected native path")
+            };
+            assert_eq!(path.as_path().as_os_str().as_bytes(), data);
+        });
+    }
 }

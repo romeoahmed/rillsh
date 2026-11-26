@@ -131,10 +131,9 @@ fn long_byte_values_compare_across_quanta_and_keep_the_original_error_span() {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config {
-        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions"))),
-        ..proptest::test_runner::Config::default()
-    })]
+    #![proptest_config(proptest::test_runner::Config::with_failure_persistence(
+        proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions")
+    ))]
     #[test]
     fn graph_equality_matches_unshared_lists(
         values in proptest::collection::vec(-100_i64..100, 0..30),

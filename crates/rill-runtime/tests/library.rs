@@ -1,6 +1,5 @@
 //! Bundled library contracts, independent value models and cleanup under collection.
 mod support;
-use proptest::strategy::Strategy;
 use rill_runtime::{Engine, Progress, value::Value};
 use support::run;
 
@@ -548,10 +547,9 @@ fn check_uses_the_report_failure_and_nominal_completion_types() {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config {
-        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions"))),
-        ..proptest::test_runner::Config::default()
-    })]
+    #![proptest_config(proptest::test_runner::Config::with_failure_persistence(
+        proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions")
+    ))]
     #[test]
     fn list_flat_map_matches_ordered_concatenation(
         lists in proptest::collection::vec(proptest::collection::vec(-100_i64..100, 0..8), 0..12),
@@ -599,38 +597,30 @@ let key = {{ value => string (rem value 5) }}
         proptest::prop_assert!(engine.inspect(|value| matches!(value, Value::Bool(true))));
     }
 
-    #[test]
-    fn line_decoding_is_independent_of_chunk_boundaries(
-        data in proptest::prop_oneof![
-            proptest::collection::vec(proptest::prelude::any::<u8>(), 0..128),
-            "[a-z\\r\\n\\x{1f30a}]{0,64}".prop_map(String::into_bytes),
-        ],
-        chunk_size in 1_usize..18,
-    ) {
-        use std::fmt::Write;
-        let mut source = String::from("items [bytes [],");
-        for chunk in data.chunks(chunk_size) {
-            source.push_str("bytes [");
-            for byte in chunk { write!(source, "{byte},").unwrap(); }
-            source.push_str("],");
-        }
-        source.push_str("] |> lines |> collect");
-        let mut engine = Engine::standard().unwrap();
-        let result = run(&mut engine, &source);
-        if let Ok(text) = std::str::from_utf8(&data) {
-            result.unwrap();
-            let expected: Vec<_> = text.lines().collect();
-            engine.inspect(|value| {
-                let Value::List(lines) = value else { panic!("line decoder returned a non-list") };
-                assert_eq!(lines.as_slice().len(), expected.len());
-                for (value, text) in lines.as_slice().iter().zip(expected) {
-                    assert!(matches!(value, Value::String(line) if line.as_str() == text));
-                }
-            });
-        } else {
-            proptest::prop_assert_eq!(result.unwrap_err().kind, "DecodeError");
-        }
-    }
+}
+
+#[test]
+fn line_cutoff_leaves_the_rest_of_a_large_chunk_undecoded() {
+    let line = format!("{}\u{1f30a}", "x".repeat(16 * 1024 - 1));
+    let mut engine = Engine::standard().unwrap();
+    run(
+        &mut engine,
+        &format!(r#"let payload = concat (encode_utf8 "{line}\n") (bytes [255])"#),
+    )
+    .unwrap();
+    run(&mut engine, "chunks payload |> lines |> take 1 |> collect").unwrap();
+    engine.inspect(|value| {
+        let Value::List(lines) = value else {
+            panic!("expected List")
+        };
+        assert!(matches!(lines.as_slice(), [Value::String(text)] if text.as_str() == line));
+    });
+    assert_eq!(
+        run(&mut engine, "chunks payload |> lines |> collect")
+            .unwrap_err()
+            .kind,
+        "DecodeError"
+    );
 }
 
 #[test]
@@ -703,10 +693,9 @@ fn materialization_accounts_for_constructor_descriptions() {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config {
-        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions"))),
-        ..proptest::test_runner::Config::default()
-    })]
+    #![proptest_config(proptest::test_runner::Config::with_failure_persistence(
+        proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions")
+    ))]
     #[test]
     fn json_objects_preserve_source_order_and_integer_values(
         values in proptest::collection::vec(proptest::prelude::any::<i64>(), 0..40),

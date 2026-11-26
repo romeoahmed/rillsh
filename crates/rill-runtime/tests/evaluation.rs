@@ -234,10 +234,9 @@ fn nominal_updates_preserve_identity_and_the_original() {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config {
-        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions"))),
-        ..proptest::test_runner::Config::default()
-    })]
+    #![proptest_config(proptest::test_runner::Config::with_failure_persistence(
+        proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions")
+    ))]
     #[test]
     fn checked_addition_agrees_with_wider_integer_arithmetic(a: i64, b: i64) {
         let module = parse("arithmetic", &format!("({a}) + ({b})")).unwrap();
@@ -382,10 +381,9 @@ let partial = make 40 1000
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config {
-        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions"))),
-        ..proptest::test_runner::Config::default()
-    })]
+    #![proptest_config(proptest::test_runner::Config::with_failure_persistence(
+        proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions")
+    ))]
     #[test]
     fn record_rest_preserves_unmatched_fields_in_source_order(
         fields in proptest::collection::vec((proptest::prelude::any::<i64>(), proptest::prelude::any::<bool>()), 0..64),

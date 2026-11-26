@@ -76,9 +76,9 @@ claiming paste or undo limits that Reedline cannot enforce.
 ## Fuzzing and performance
 
 The isolated [fuzz workspace](../fuzz/README.md) owns AFL++ targets, domains and replay
-instructions. Evaluation targets expose no host effects. AFL++ checks seeds and detects
-hangs; harnesses do not impose a second VM-instruction deadline. Keep minimized findings
-as ordinary regressions. Short campaigns are supplementary evidence.
+instructions. Fixtures supply byte arguments and observe producer writes in memory.
+AFL++ checks seeds and enforces the execution timeout. Keep minimized findings as
+ordinary regressions. Short campaigns are supplementary evidence.
 
 [Criterion workloads](development.md#measurements) distinguish prepared VM execution
 from source-to-result and process pipelines. State whether setup, GC and destruction

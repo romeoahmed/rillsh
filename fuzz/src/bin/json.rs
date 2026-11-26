@@ -1,47 +1,47 @@
-//! Exercise codecs through ordinary language calls and collect between VM quanta.
-use rill_runtime::{Engine, Progress, value::Value};
-use std::fmt::Write;
+//! Check raw documents and independently generated JSON through the public codecs.
+use rill_runtime::{Engine, value::Value};
+
 fn main() {
-    afl::fuzz!(|data: &[u8]| {
-        if data.len() > 8192 {
+    let decode =
+        rill_syntax::parse("json-fuzz", "let value = from_json (args ())[0]; value").unwrap();
+    let roundtrip =
+        rill_syntax::parse("json-roundtrip", "from_json (to_json value) == value").unwrap();
+    afl::fuzz!(|input: &[u8]| {
+        if input.len() > 8192 {
             return;
         }
-        let mut source = String::from("let value = from_json (bytes [");
-        for byte in data {
-            write!(source, "{byte},").unwrap();
-        }
-        source.push_str("])");
-        let module = rill_syntax::parse("json-fuzz", &source).unwrap();
+        let payload = input.strip_prefix(&[0]);
+        let document = payload.map_or_else(
+            || input.to_vec(),
+            |bytes| serde_json::to_vec(&(String::from_utf8_lossy(bytes), bytes)).unwrap(),
+        );
         let mut engine = Engine::standard().unwrap();
-        engine.begin(&module).unwrap();
-        loop {
-            match engine.step(128) {
-                Ok(Progress::Complete) => break,
-                Ok(Progress::Yielded) => engine.collect(),
-                Ok(Progress::Waiting) => panic!("codec requested a host effect"),
-                Err(error) => {
-                    assert!(matches!(
-                        error.kind.as_str(),
-                        "DecodeError" | "ArithmeticError" | "LimitExceeded"
-                    ));
-                    return;
-                }
-            }
+        engine.begin(&decode).unwrap();
+        if let Err(error) = rill_fuzz::with_args(&mut engine, 128, vec![document]) {
+            assert!(payload.is_none(), "generated JSON rejected: {error}");
+            assert!(matches!(
+                error.kind.as_str(),
+                "DecodeError" | "ArithmeticError" | "LimitExceeded"
+            ));
+            return;
         }
-        // Invalid input may fail decoding. Once accepted, neither encoding nor a
-        // second decode may hide a regression behind an allowed input error.
-        let roundtrip =
-            rill_syntax::parse("json-roundtrip", "from_json (to_json value) == value").unwrap();
+        if let Some(bytes) = payload {
+            engine.inspect(|value| {
+                let Value::List(pair) = value else {
+                    panic!("expected JSON array")
+                };
+                let [Value::String(text), Value::List(numbers)] = pair.as_slice() else {
+                    panic!("wrong decoded shape")
+                };
+                assert_eq!(text.as_str(), String::from_utf8_lossy(bytes));
+                assert_eq!(numbers.as_slice().len(), bytes.len());
+                for (value, byte) in numbers.as_slice().iter().zip(bytes) {
+                    assert!(matches!(value, Value::Int(n) if *n == i64::from(*byte)));
+                }
+            });
+        }
         engine.begin(&roundtrip).unwrap();
-        loop {
-            match engine.step(128).unwrap() {
-                Progress::Complete => {
-                    assert!(engine.inspect(|value| matches!(value, Value::Bool(true))));
-                    break;
-                }
-                Progress::Yielded => engine.collect(),
-                Progress::Waiting => panic!("codec requested a host effect"),
-            }
-        }
+        rill_fuzz::pure(&mut engine, 128).unwrap();
+        assert!(engine.inspect(|value| matches!(value, Value::Bool(true))));
     });
 }

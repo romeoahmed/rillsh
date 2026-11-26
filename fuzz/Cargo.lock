@@ -321,6 +321,7 @@ dependencies = [
  "afl",
  "rill-runtime",
  "rill-syntax",
+ "serde_json",
 ]
 
 [[package]]

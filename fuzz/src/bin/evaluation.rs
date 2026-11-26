@@ -31,15 +31,7 @@ fn main() {
                         engine.suspend(1).unwrap();
                         engine.collect();
                         engine.begin(&interleaved).unwrap();
-                        loop {
-                            match engine.step(16).unwrap() {
-                                Progress::Complete => break,
-                                Progress::Yielded => engine.collect(),
-                                Progress::Waiting => {
-                                    panic!("unrelated entry requested a host effect")
-                                }
-                            }
-                        }
+                        rill_fuzz::pure(&mut engine, 16).unwrap();
                         engine.activate(1).unwrap();
                     }
                     engine.collect();

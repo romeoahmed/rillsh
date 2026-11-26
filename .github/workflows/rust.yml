@@ -92,7 +92,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/fuzz-findings"
           for corpus in fuzz/corpus/*; do
             target="${corpus##*/}"
-            cargo afl fuzz -i "$corpus" -o "$RUNNER_TEMP/fuzz-findings/$target" -V 30 -G 8192 -- "fuzz/target/debug/$target"
+            min=1
+            max=8192
+            case "$target" in
+              producer) max=3 ;;
+              evaluation) max=128 ;;
+              equality) min=2; max=74 ;;
+              lines) min=2; max=4096 ;;
+            esac
+            cargo afl fuzz -i "$corpus" -o "$RUNNER_TEMP/fuzz-findings/$target" -V 30 -g "$min" -G "$max" -- "fuzz/target/debug/$target"
           done
       - name: Reject saved failures
         shell: bash
