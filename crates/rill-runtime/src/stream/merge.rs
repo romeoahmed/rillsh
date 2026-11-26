@@ -64,22 +64,16 @@ impl<'gc> Merge<'gc> {
     }
 
     pub fn cleaning(&self) -> bool {
-        self.branches
-            .iter()
-            .filter_map(|branch| branch.callback)
-            .any(|handle| {
-                handle
-                    .borrow()
-                    .vm
-                    .as_ref()
-                    .is_some_and(|child| child.cleaning())
-            })
+        self.callbacks().any(|handle| {
+            handle
+                .borrow()
+                .vm
+                .as_ref()
+                .is_some_and(|child| child.cleaning())
+        })
     }
-    pub fn callbacks(&self) -> Vec<Handle<'gc>> {
-        self.branches
-            .iter()
-            .filter_map(|branch| branch.callback)
-            .collect()
+    pub fn callbacks(&self) -> impl Iterator<Item = Handle<'gc>> + '_ {
+        self.branches.iter().filter_map(|branch| branch.callback)
     }
     fn deliver(&mut self, mc: &Mutation<'gc>, index: usize, value: Value<'gc>) {
         let branch = &mut self.branches[index];
@@ -131,35 +125,33 @@ impl<'gc> Merge<'gc> {
         Ok(())
     }
 
+    fn selected(&mut self, index: usize) -> (&mut Branch<'gc>, usize) {
+        let (branch, input) = match self.reply.take().expect("pending merge selection") {
+            Reply::Probe { branch, .. } | Reply::Forward(branch) => (branch, index),
+            Reply::Ready(routes) => routes[index],
+            Reply::Callback(_) => unreachable!("VM owns callback replies"),
+        };
+        self.cursor = branch;
+        self.remaining = self.branches.len();
+        let target = &mut self.branches[branch];
+        target.pending.clear();
+        (target, input)
+    }
     pub fn resume_operation(
         &mut self,
         mc: &Mutation<'gc>,
         index: usize,
         result: Result<crate::host::Response, Error>,
     ) {
-        let (branch, input) = match self.reply.take().expect("pending merge operation") {
-            Reply::Probe { branch, .. } | Reply::Forward(branch) => (branch, index),
-            Reply::Ready(routes) => routes[index],
-            Reply::Callback(_) => unreachable!("VM owns callback replies"),
-        };
-        let target = &mut self.branches[branch];
-        target.pending.clear();
+        let (target, input) = self.selected(index);
         if let Some(handle) = target.callback {
             Callback::operation(handle, mc, input, result);
         } else if let Err(error) = target.task.resume_operation(mc, input, result) {
             target.task.error = Some(Box::new(error));
         }
-        self.cursor = branch;
-        self.remaining = self.branches.len();
     }
     pub fn resume_error(&mut self, mc: &Mutation<'gc>, index: usize, error: Error) {
-        let (branch, input) = match self.reply.take().expect("pending merge read") {
-            Reply::Probe { branch, .. } | Reply::Forward(branch) => (branch, index),
-            Reply::Ready(routes) => routes[index],
-            Reply::Callback(_) => unreachable!("VM owns callback replies"),
-        };
-        let target = &mut self.branches[branch];
-        target.pending.clear();
+        let (target, input) = self.selected(index);
         if let Some(handle) = target.callback {
             let mut state = handle.borrow_mut(mc);
             state.pending.clear();
@@ -175,8 +167,6 @@ impl<'gc> Merge<'gc> {
         } else {
             target.task.resume_read_error(mc, input, error);
         }
-        self.cursor = branch;
-        self.remaining = self.branches.len();
     }
     pub fn advance(&mut self, mc: &Mutation<'gc>) -> Result<Step<'gc>, Error> {
         while self.remaining != 0 {
@@ -219,12 +209,9 @@ impl<'gc> Merge<'gc> {
                     };
                     branch.ended = values.as_slice().is_empty();
                     if branch.ended
-                        && matches!(
-                            *branch.task.source.borrow(),
-                            Some(super::Source::Feed { .. })
-                        )
+                        && matches!(*branch.task.source.borrow(), super::Source::Feed { .. })
                     {
-                        *branch.task.source.borrow_mut(mc) = Some(super::Source::Empty);
+                        *branch.task.source.borrow_mut(mc) = super::Source::Empty;
                     }
                     if branch.ended && self.stop_at == Some(index) {
                         return Ok(Step::Done(value));

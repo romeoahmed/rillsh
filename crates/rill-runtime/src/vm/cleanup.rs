@@ -370,8 +370,7 @@ impl<'gc> Vm<'gc> {
         let mut producers = Vec::new();
         for frame in &self.frames[checkpoint..] {
             if let Some(task) = &frame.stream {
-                keys.extend(task.resources());
-                producers.extend(task.producers());
+                task.collect_cleanup(&mut keys, &mut producers);
             }
         }
         keys.extend(self.resources[base..].iter().copied());

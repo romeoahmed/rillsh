@@ -42,12 +42,12 @@ pub(super) fn opened<'gc>(mc: &Mutation<'gc>, input: Node<'gc>, reply: Value<'gc
 
 pub(super) fn pull<'gc>(mc: &Mutation<'gc>, source: Node<'gc>) -> Pull<'gc> {
     let mut data = source.borrow_mut(mc);
-    let Some(Source::Feed {
+    let Source::Feed {
         input,
         sink,
         chunk,
         offset,
-    }) = &mut *data
+    } = &mut *data
     else {
         unreachable!("through feeder")
     };
@@ -71,12 +71,12 @@ pub(super) fn received<'gc>(
     item: Option<Value<'gc>>,
 ) -> Result<Option<SourceId>, Error> {
     let mut data = source.borrow_mut(mc);
-    let Some(Source::Feed {
+    let Source::Feed {
         sink,
         chunk,
         offset,
         ..
-    }) = &mut *data
+    } = &mut *data
     else {
         unreachable!("through input continuation")
     };
@@ -89,13 +89,6 @@ pub(super) fn received<'gc>(
         Some(_) => Err(Error::type_error("through requires Bytes chunks")),
         None => Ok(Some(*sink)),
     }
-}
-
-pub(super) fn sink(source: Node<'_>) -> SourceId {
-    let Some(Source::Feed { sink, .. }) = *source.borrow() else {
-        unreachable!("through writer continuation")
-    };
-    sink
 }
 
 pub(super) fn connect<'gc>(

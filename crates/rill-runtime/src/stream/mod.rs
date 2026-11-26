@@ -27,7 +27,7 @@ pub fn token<'gc>(mc: &Mutation<'gc>, owner: u64, source: Source<'gc>) -> Value<
     ))
 }
 
-pub type Node<'gc> = Gc<'gc, RefLock<Option<Source<'gc>>>>;
+pub type Node<'gc> = Gc<'gc, RefLock<Source<'gc>>>;
 
 #[derive(Clone, Copy, Collect)]
 #[collect(no_drop)]
@@ -91,7 +91,7 @@ pub enum Outcome<'gc> {
     Producer(producer::Protocol<'gc>),
 }
 fn node<'gc>(mc: &Mutation<'gc>, source: Source<'gc>) -> Node<'gc> {
-    Gc::new(mc, RefLock::new(Some(source)))
+    Gc::new(mc, RefLock::new(source))
 }
 fn consume<'gc>(mc: &Mutation<'gc>, value: Value<'gc>, owner: u64) -> Result<Node<'gc>, Error> {
     let Value::Stream(stream) = value else {

@@ -46,14 +46,13 @@ enum Action<'gc> {
     Pull(Node<'gc>),
     Produced(Handle<'gc>, Callback),
     External(Node<'gc>),
-    Lined(Node<'gc>),
-    Zipped(Node<'gc>),
-    Merged(Node<'gc>),
+    Lined(Gc<'gc, RefLock<super::lines::Lines<'gc>>>),
+    Zipped(Gc<'gc, RefLock<super::Zip<'gc>>>),
+    Merged(Gc<'gc, RefLock<super::merge::Merge<'gc>>>),
     Opened,
     FileOpened,
-    FileQueued,
+    WaitWrite(#[collect(require_static)] rill_system::resources::SourceId),
     FeedInput(Node<'gc>),
-    FeedQueued(Node<'gc>),
     FeedWritten(Node<'gc>),
     Map(Value<'gc>),
     Mapped,
@@ -158,31 +157,26 @@ impl<'gc> Task<'gc> {
         index: usize,
         result: Result<crate::host::Response, Error>,
     ) -> Result<(), Error> {
-        self.awaiting = false;
-        if let Some(Action::Merged(source)) = self.actions.last().copied() {
-            self.actions.pop();
-            if let Some(Source::Merge(merge)) = *source.borrow() {
-                merge.borrow_mut(mc).resume_operation(mc, index, result);
-                self.actions.push(Action::Pull(source));
-                return Ok(());
-            }
-        }
-        Err(Error::new(
-            "RuntimeError",
-            "callback reply has no merge continuation",
-        ))
+        let merge = self.resume_merge().ok_or_else(|| {
+            Error::new("RuntimeError", "callback reply has no merge continuation")
+        })?;
+        merge.borrow_mut(mc).resume_operation(mc, index, result);
+        Ok(())
     }
     pub fn resume_read_error(&mut self, mc: &Mutation<'gc>, index: usize, error: Error) {
-        self.awaiting = false;
-        if let Some(Action::Merged(source)) = self.actions.last().copied() {
-            self.actions.pop();
-            if let Some(Source::Merge(merge)) = *source.borrow() {
-                merge.borrow_mut(mc).resume_error(mc, index, error);
-                self.actions.push(Action::Pull(source));
-                return;
-            }
+        if let Some(merge) = self.resume_merge() {
+            merge.borrow_mut(mc).resume_error(mc, index, error);
+        } else {
+            self.error = Some(Box::new(error));
         }
-        self.error = Some(Box::new(error));
+    }
+    fn resume_merge(&mut self) -> Option<Gc<'gc, RefLock<super::merge::Merge<'gc>>>> {
+        self.awaiting = false;
+        let Action::Merged(merge) = *self.actions.last()? else {
+            return None;
+        };
+        self.actions.pop();
+        Some(merge)
     }
     pub fn advance(&mut self, mc: &Mutation<'gc>) -> Result<Step<'gc>, Error> {
         if let Some(error) = self.error.take() {
@@ -278,8 +272,18 @@ impl<'gc> Task<'gc> {
     ) -> Result<Option<Step<'gc>>, Error> {
         match action {
             Action::Produced(producer, callback) => return self.produced(mc, producer, callback),
-            action @ (Action::FileOpened | Action::FileQueued) => {
-                return Ok(self.file_action(mc, action));
+            Action::FileOpened => {
+                let Some(Value::Stream(token)) = self.reply.take() else {
+                    unreachable!("file sink response")
+                };
+                let Some(Source::External(key)) = token.borrow_mut(mc).source.take() else {
+                    unreachable!("file sink identity")
+                };
+                let Consumer::File { sink, .. } = &mut self.consumer else {
+                    unreachable!("file consumer")
+                };
+                *sink = Some(key);
+                self.owned.push(key);
             }
             Action::Opened => {
                 self.finished = Some(super::feed::opened(
@@ -298,11 +302,10 @@ impl<'gc> Task<'gc> {
                 }
                 self.actions.push(Action::Pull(source));
             }
-            Action::FeedQueued(source) => {
+            Action::WaitWrite(key) => {
                 self.reply.take();
-                self.actions.push(Action::FeedWritten(source));
                 return Ok(Some(Step::Host(Request::ReadSources {
-                    keys: vec![super::feed::sink(source)],
+                    keys: vec![key],
                     wait: true,
                 })));
             }
@@ -315,20 +318,16 @@ impl<'gc> Task<'gc> {
                 };
                 self.item = values.as_slice().first().copied();
                 if self.item.is_none() {
-                    *source.borrow_mut(mc) = Some(Source::Empty);
+                    *source.borrow_mut(mc) = Source::Empty;
                 }
             }
-            Action::Lined(source) => self.lined(mc, source)?,
+            Action::Lined(buffer) => buffer.borrow_mut(mc).received(self.item.take())?,
             Action::Pull(source) => return self.pull(mc, source),
-            Action::Zipped(source) => self.zipped(mc, source),
-            Action::Merged(source) => {
-                let Some(Source::Merge(merge)) = *source.borrow() else {
-                    unreachable!("merge continuation")
-                };
+            Action::Zipped(zip) => self.zipped(mc, zip),
+            Action::Merged(merge) => {
                 merge
                     .borrow_mut(mc)
                     .resume(mc, self.reply.take().expect("merge response"))?;
-                self.actions.push(Action::Pull(source));
             }
             Action::Map(transform) => {
                 if let Some(item) = self.item.take() {
@@ -356,7 +355,7 @@ impl<'gc> Task<'gc> {
             },
             Action::Dropped(source) => {
                 let mut data = source.borrow_mut(mc);
-                let Some(Source::Drop { remaining, .. }) = &mut *data else {
+                let Source::Drop { remaining, .. } = &mut *data else {
                     unreachable!("drop continuation")
                 };
                 if self.item.take().is_some() {
@@ -372,52 +371,6 @@ impl<'gc> Task<'gc> {
         }
         Ok(None)
     }
-    fn lined(&mut self, mc: &Mutation<'gc>, source: Node<'gc>) -> Result<(), Error> {
-        let Some(Source::Lines { buffer, .. }) = *source.borrow() else {
-            unreachable!("line continuation")
-        };
-        let mut buffer = buffer.borrow_mut(mc);
-        match self.item.take() {
-            Some(Value::Bytes(bytes)) => buffer.chunk = Some(bytes),
-            Some(_) => return Err(Error::type_error("lines requires Bytes chunks")),
-            None => buffer.ended = true,
-        }
-        self.actions.push(Action::Pull(source));
-        Ok(())
-    }
-    fn file_action(&mut self, mc: &Mutation<'gc>, action: Action<'gc>) -> Option<Step<'gc>> {
-        match action {
-            Action::FileOpened => {
-                let Some(Value::Stream(token)) = self.reply.take() else {
-                    unreachable!("file sink response")
-                };
-                let Some(Source::External(key)) = token.borrow_mut(mc).source.take() else {
-                    unreachable!("file sink identity")
-                };
-                let Consumer::File { sink, .. } = &mut self.consumer else {
-                    unreachable!("file consumer")
-                };
-                *sink = Some(key);
-                self.owned.push(key);
-            }
-            Action::FileQueued => {
-                self.reply.take();
-                let Consumer::File {
-                    sink: Some(key), ..
-                } = self.consumer
-                else {
-                    unreachable!("open file consumer")
-                };
-                self.actions.push(Action::Discard);
-                return Some(Step::Host(Request::ReadSources {
-                    keys: vec![key],
-                    wait: true,
-                }));
-            }
-            _ => unreachable!("file continuation"),
-        }
-        None
-    }
     fn flat_action(
         &mut self,
         mc: &Mutation<'gc>,
@@ -426,7 +379,7 @@ impl<'gc> Task<'gc> {
         match action {
             Action::FlatInput(source) => {
                 if let Some(item) = self.item.take() {
-                    let Some(Source::FlatMap { transform, .. }) = *source.borrow() else {
+                    let Source::FlatMap { transform, .. } = *source.borrow() else {
                         unreachable!("flat_map source")
                     };
                     self.actions.push(Action::FlatMapped(source));
@@ -434,7 +387,7 @@ impl<'gc> Task<'gc> {
                 }
             }
             Action::FlatMapped(source) => {
-                let Some(Source::FlatMap { owner, .. }) = *source.borrow() else {
+                let Source::FlatMap { owner, .. } = *source.borrow() else {
                     unreachable!("flat_map source")
                 };
                 let inner = match self.reply.take().expect("flat_map callback") {
@@ -452,7 +405,7 @@ impl<'gc> Task<'gc> {
                     }
                 });
                 let mut data = source.borrow_mut(mc);
-                let Some(Source::FlatMap { inner: current, .. }) = &mut *data else {
+                let Source::FlatMap { inner: current, .. } = &mut *data else {
                     unreachable!("flat_map source")
                 };
                 *current = Some(inner);
@@ -492,7 +445,7 @@ impl<'gc> Task<'gc> {
             Action::FlatRetired(source) => {
                 self.reply.take();
                 let mut data = source.borrow_mut(mc);
-                let Some(Source::FlatMap { inner, .. }) = &mut *data else {
+                let Source::FlatMap { inner, .. } = &mut *data else {
                     unreachable!("flat_map source")
                 };
                 if let Some(inner) = inner.take() {
@@ -568,22 +521,19 @@ impl<'gc> Task<'gc> {
         *accumulator = value;
         if stop {
             self.actions.clear();
-            *self.source.borrow_mut(mc) = Some(Source::Empty);
+            *self.source.borrow_mut(mc) = Source::Empty;
         }
         Ok(())
     }
-    fn zipped(&mut self, mc: &Mutation<'gc>, source: Node<'gc>) {
-        let Some(Source::Zip(zip)) = *source.borrow() else {
-            unreachable!("zip continuation")
-        };
-        let mut zip = zip.borrow_mut(mc);
+    fn zipped(&mut self, mc: &Mutation<'gc>, handle: Gc<'gc, RefLock<super::Zip<'gc>>>) {
+        let mut zip = handle.borrow_mut(mc);
         if let Some(item) = self.item.take() {
             zip.tuple.push(item);
             if zip.tuple.len() == zip.inputs.len() {
                 self.item = Some(list(mc, std::mem::take(&mut zip.tuple)));
             } else {
                 self.actions.extend([
-                    Action::Zipped(source),
+                    Action::Zipped(handle),
                     Action::Pull(zip.inputs[zip.tuple.len()]),
                 ]);
             }
@@ -605,12 +555,12 @@ impl<'gc> Task<'gc> {
             ));
         };
         match values.as_slice() {
-            [] => *source.borrow_mut(mc) = Some(Source::Empty),
+            [] => *source.borrow_mut(mc) = Source::Empty,
             [item, state] => {
-                *source.borrow_mut(mc) = Some(Source::Unfold {
+                *source.borrow_mut(mc) = Source::Unfold {
                     step,
                     state: *state,
-                });
+                };
                 self.item = Some(*item);
             }
             _ => {
@@ -622,11 +572,7 @@ impl<'gc> Task<'gc> {
         Ok(())
     }
     fn pull(&mut self, mc: &Mutation<'gc>, source: Node<'gc>) -> Result<Option<Step<'gc>>, Error> {
-        let data = source
-            .borrow()
-            .as_ref()
-            .copied()
-            .ok_or_else(|| Error::new("StreamConsumed", "stream source is not available"))?;
+        let data = *source.borrow();
         match data {
             Source::FlatMap { input, inner, .. } => {
                 self.actions.extend(
@@ -641,7 +587,8 @@ impl<'gc> Task<'gc> {
                     .actions
                     .extend([Action::FeedInput(source), Action::Pull(input)]),
                 super::feed::Pull::Send(key, bytes) => {
-                    self.actions.push(Action::FeedQueued(source));
+                    self.actions
+                        .extend([Action::FeedWritten(source), Action::WaitWrite(key)]);
                     return Ok(Some(Step::Host(Request::Send {
                         key,
                         bytes: Some(bytes),
@@ -653,9 +600,11 @@ impl<'gc> Task<'gc> {
                 super::lines::Poll::Item(value) => self.item = Some(value),
                 super::lines::Poll::End => self.item = None,
                 super::lines::Poll::Continue => self.actions.push(Action::Pull(source)),
-                super::lines::Poll::NeedInput => self
-                    .actions
-                    .extend([Action::Lined(source), Action::Pull(input)]),
+                super::lines::Poll::NeedInput => self.actions.extend([
+                    Action::Pull(source),
+                    Action::Lined(buffer),
+                    Action::Pull(input),
+                ]),
             },
             Source::Merge(merge) => match merge.borrow_mut(mc).advance(mc)? {
                 Step::Done(value) => {
@@ -666,7 +615,8 @@ impl<'gc> Task<'gc> {
                 }
                 Step::Yield => self.actions.push(Action::Pull(source)),
                 step => {
-                    self.actions.push(Action::Merged(source));
+                    self.actions
+                        .extend([Action::Pull(source), Action::Merged(merge)]);
                     return Ok(Some(step));
                 }
             },
@@ -674,17 +624,16 @@ impl<'gc> Task<'gc> {
             Source::Zip(zip) => {
                 let input = zip.borrow().inputs[0];
                 self.actions
-                    .extend([Action::Zipped(source), Action::Pull(input)]);
+                    .extend([Action::Zipped(zip), Action::Pull(input)]);
             }
             Source::Empty => self.item = None,
             Source::Items(values) => {
                 self.item = values.as_slice().first().copied();
-                *source.borrow_mut(mc) =
-                    Some(values.suffix(1).map_or(Source::Empty, Source::Items));
+                *source.borrow_mut(mc) = values.suffix(1).map_or(Source::Empty, Source::Items);
             }
             Source::Chunks(bytes) => {
                 self.item = (!bytes.0.is_empty()).then_some(Value::Bytes(bytes));
-                *source.borrow_mut(mc) = Some(Source::Empty);
+                *source.borrow_mut(mc) = Source::Empty;
             }
             Source::Unfold { step, state } => {
                 self.actions.push(Action::Unfolded { source, step });
@@ -702,10 +651,10 @@ impl<'gc> Task<'gc> {
                 if remaining == 0 {
                     self.item = None;
                 } else {
-                    *source.borrow_mut(mc) = Some(Source::Take {
+                    *source.borrow_mut(mc) = Source::Take {
                         input,
                         remaining: remaining - 1,
-                    });
+                    };
                     self.actions.push(Action::Pull(input));
                 }
             }
@@ -788,7 +737,8 @@ impl<'gc> Task<'gc> {
                 let Value::Bytes(chunk) = item else {
                     return Err(Error::type_error("file sink requires Bytes chunks"));
                 };
-                self.actions.push(Action::FileQueued);
+                self.actions
+                    .extend([Action::Discard, Action::WaitWrite(*key)]);
                 return Ok(Some(Step::Host(Request::Send {
                     key: *key,
                     bytes: Some(chunk.0.clone()),
@@ -820,24 +770,24 @@ impl<'gc> Task<'gc> {
         self.merges.iter().any(|merge| merge.borrow().cleaning())
     }
     pub fn callbacks(&self) -> Vec<crate::vm::callback::Handle<'gc>> {
-        self.merges
-            .iter()
-            .flat_map(|merge| merge.borrow().callbacks())
-            .collect()
+        let mut callbacks = Vec::new();
+        for merge in &self.merges {
+            callbacks.extend(merge.borrow().callbacks());
+        }
+        callbacks
     }
-    pub fn producers(&self) -> Vec<Handle<'gc>> {
-        self.producers
-            .iter()
-            .copied()
-            .chain(producer::handles(self.source))
-            .collect()
-    }
-    pub fn resources(&self) -> Vec<rill_system::resources::SourceId> {
-        self.owned
-            .iter()
-            .copied()
-            .chain(resources(self.source))
-            .collect()
+    pub fn collect_cleanup(
+        &self,
+        keys: &mut Vec<rill_system::resources::SourceId>,
+        producers: &mut Vec<Handle<'gc>>,
+    ) {
+        keys.extend_from_slice(&self.owned);
+        producers.extend_from_slice(&self.producers);
+        walk(self.source, |source| match source {
+            Source::External(key) | Source::Feed { sink: key, .. } => keys.push(key),
+            Source::Producer(producer) => producers.push(producer),
+            _ => {}
+        });
     }
     fn finish(&mut self, mc: &Mutation<'gc>) -> Value<'gc> {
         match &mut self.consumer {
@@ -867,9 +817,7 @@ pub fn resources(root: Node<'_>) -> Vec<rill_system::resources::SourceId> {
 pub(super) fn walk<'gc>(root: Node<'gc>, mut visit: impl FnMut(Source<'gc>)) {
     let mut nodes = vec![root];
     while let Some(node) = nodes.pop() {
-        let Some(source) = *node.borrow() else {
-            continue;
-        };
+        let source = *node.borrow();
         visit(source);
         match source {
             Source::FlatMap { input, inner, .. } => {
@@ -890,7 +838,7 @@ pub(super) fn walk<'gc>(root: Node<'gc>, mut visit: impl FnMut(Source<'gc>)) {
 }
 
 fn flat_inner(source: Node<'_>) -> Option<Node<'_>> {
-    let Some(Source::FlatMap { inner, .. }) = *source.borrow() else {
+    let Source::FlatMap { inner, .. } = *source.borrow() else {
         unreachable!("flat_map source")
     };
     inner

@@ -8,8 +8,8 @@ use gc_arena::{Collect, Gc, Mutation};
 #[derive(Collect)]
 #[collect(no_drop)]
 pub struct Lines<'gc> {
-    pub chunk: Option<Gc<'gc, Blob>>,
-    pub ended: bool,
+    chunk: Option<Gc<'gc, Blob>>,
+    ended: bool,
     cursor: usize,
     pending: Vec<u8>,
     limit: usize,
@@ -54,6 +54,15 @@ impl<'gc> Lines<'gc> {
             binary,
         })
     }
+    pub fn received(&mut self, item: Option<Value<'gc>>) -> Result<(), Error> {
+        match item {
+            Some(Value::Bytes(bytes)) => self.chunk = Some(bytes),
+            Some(_) => return Err(Error::type_error("lines requires Bytes chunks")),
+            None => self.ended = true,
+        }
+        Ok(())
+    }
+
     pub fn poll(&mut self, mc: &Mutation<'gc>) -> Result<Poll<'gc>, Error> {
         if let Some(chunk) = self.chunk {
             let available = &chunk.0[self.cursor..];
