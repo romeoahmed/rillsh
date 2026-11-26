@@ -214,9 +214,10 @@ encoding and consecutive-duplicate policy. Submitted nonempty entries, including
 submissions, are eligible. A leading ASCII space uses Reedline's memory-only exclusion;
 only the latest excluded entry is retained for recall.
 
-The backend encodes newlines with the marker `<\n>`. Entries containing that literal
-marker are omitted from history with a notice, because saving them would change their
-source on reload. Oversized submissions are also omitted. Existing files must use the
+The backend encodes newlines with the marker `<\n>` and reads line endings as LF or
+CRLF. Entries containing that literal marker or ending in a carriage return are
+omitted from history with a notice, because reloading would change their source.
+Oversized submissions are also omitted. Existing files must use the
 backend's native format; Rill maintains no custom history codec or compatibility reader.
 
 Use the private XDG state location and permissions specified in [platform](platform.md).

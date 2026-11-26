@@ -12,7 +12,7 @@ pub const ENTRY_LIMIT: usize = 1024 * 1024;
 const ENTRIES: usize = 10_000;
 
 pub fn storable(source: &str) -> bool {
-    source.len() <= ENTRY_LIMIT && !source.contains("<\\n>")
+    source.len() <= ENTRY_LIMIT && !source.ends_with('\r') && !source.contains("<\\n>")
 }
 
 pub fn open(path: &Path) -> io::Result<SafeHistory> {
@@ -87,13 +87,16 @@ mod tests {
     fn native_persistence_preserves_multiline_source_and_private_permissions() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("history");
-        let source = "do {\n  \"literal\\n\"\n}";
+        let source = "do {\n  \"literal\\n\"\r\n}";
         let mut history = open(&path).unwrap();
         history
             .save(HistoryItem::from_command_line(source))
             .unwrap();
         history
             .save(HistoryItem::from_command_line("\"<\\n>\""))
+            .unwrap();
+        history
+            .save(HistoryItem::from_command_line("print 42\r"))
             .unwrap();
         history.sync().unwrap();
         drop(history);

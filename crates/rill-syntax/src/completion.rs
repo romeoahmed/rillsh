@@ -41,23 +41,38 @@ pub fn path_query(source: &str, cursor: usize) -> Option<PathQuery> {
             continue;
         }
         let start = target.span.start;
-        let command = lex(&format!("{}{MARKER}", source.get(..start)?))
-            .ok()?
-            .last()
-            .is_some_and(|token| matches!(token.kind, Kind::Word(_)));
+        let command = matches!(target.kind, Kind::Word(_))
+            || lex(&format!("{}{MARKER}", source.get(..start)?))
+                .ok()?
+                .last()
+                .is_some_and(|token| matches!(token.kind, Kind::Word(_)));
         let executable = command
             && tokens
                 .last()
                 .is_some_and(|token| token.kind == Kind::Command);
-        let end = lex(source)
-            .ok()
-            .and_then(|tokens| {
-                tokens
-                    .into_iter()
-                    .find(|token| token.span.start == start)
-                    .map(|token| token.span.end)
-            })
-            .or_else(|| (cursor == source.len()).then_some(cursor))?;
+        let end = if cursor == source.len() {
+            cursor
+        } else {
+            let original = crate::token::highlight_tokens(source)
+                .into_iter()
+                .find(|token| token.span.start == start);
+            match original.map(|token| (token.kind, token.span.end)) {
+                Some((Kind::String(_) | Kind::Word(_), end)) => end,
+                Some((
+                    Kind::Pipe
+                    | Kind::ValuePipe
+                    | Kind::Redirect(_)
+                    | Kind::Semicolon
+                    | Kind::Newline
+                    | Kind::CloseBrace,
+                    _,
+                )) if start == cursor => cursor,
+                None if start == cursor && source[cursor..].starts_with([' ', '\t', '\r']) => {
+                    cursor
+                }
+                _ => return None,
+            }
+        };
         return Some(PathQuery {
             prefix: prefix.into(),
             span: start..end,
@@ -341,6 +356,17 @@ mod tests {
         let query = path_query("^cat filename", 7).unwrap();
         assert_eq!(query.prefix, "fi");
         assert_eq!(query.span, 5..13);
+        for (suffix, expected) in [
+            ("| ^wc", "^cat \"file\"| ^wc"),
+            (" > out", "^cat \"file\" > out"),
+            ("\n^pwd", "^cat \"file\"\n^pwd"),
+        ] {
+            let mut source = format!("^cat {suffix}");
+            let query = path_query(&source, 5).unwrap();
+            source.replace_range(query.span, &path_source(b"file", true));
+            assert_eq!(source, expected);
+            crate::parse("completion", &source).unwrap();
+        }
         for source in ["# comment", "^cat # comment", "map", "value.field"] {
             assert!(path_query(source, source.len()).is_none(), "{source}");
         }
