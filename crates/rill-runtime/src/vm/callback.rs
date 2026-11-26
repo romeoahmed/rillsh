@@ -137,6 +137,7 @@ impl<'gc> Vm<'gc> {
         self.resource_scopes.extend(child.resource_scopes.drain());
         self.streams.append(&mut child.streams);
         self.producers.append(&mut child.producers);
+        self.prune_retired();
         self.finished_contexts.append(&mut child.finished_contexts);
     }
 

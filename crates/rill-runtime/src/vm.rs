@@ -71,7 +71,8 @@ pub struct Vm<'gc> {
     #[collect(require_static)]
     cancel_operations: Vec<rill_system::resources::SourceId>,
     aborting: bool,
-    streams: Vec<Value<'gc>>,
+    streams: Vec<Gc<'gc, RefLock<crate::stream::Token<'gc>>>>,
+    next_registry_sweep: usize,
     #[collect(require_static)]
     plans: Vec<rill_system::plan::Plan>,
     nominal_names: HashSet<String>,
@@ -113,6 +114,7 @@ impl<'gc> Vm<'gc> {
             cancel_operations: Vec::new(),
             aborting: false,
             streams: Vec::new(),
+            next_registry_sweep: cleanup::MIN_REGISTRY_SWEEP,
             plans: Vec::new(),
             nominal_names: HashSet::new(),
             pending_nominals: HashSet::new(),
@@ -188,6 +190,7 @@ impl<'gc> Vm<'gc> {
         self.host_origin = None;
         self.raised = None;
         self.streams.clear();
+        self.next_registry_sweep = cleanup::MIN_REGISTRY_SWEEP;
         self.resources.clear();
         self.resource_scopes.clear();
         self.producers.clear();
@@ -520,9 +523,7 @@ impl<'gc> Vm<'gc> {
                 ),
             )?;
             for stream in self.streams.drain(stream_base..) {
-                if let Value::Stream(stream) = stream {
-                    stream.borrow_mut(mc).source.take();
-                }
+                stream.borrow_mut(mc).source.take();
             }
         }
         if self.resources.len() > resource_base {
@@ -920,7 +921,7 @@ impl<'gc> Vm<'gc> {
                 self.resource_scopes.insert(key, self.owner());
                 let value =
                     crate::stream::token(mc, self.owner(), crate::stream::Source::External(key));
-                self.streams.push(value);
+                self.track_stream(value);
                 value
             }
             host::Response::Through { output, input } => {
@@ -1195,9 +1196,7 @@ impl<'gc> Vm<'gc> {
                 }
             },
         };
-        if matches!(result, Value::Stream(_)) {
-            self.streams.push(result);
-        }
+        self.track_stream(result);
         self.stack.push(result);
         Ok(())
     }
@@ -1388,9 +1387,7 @@ impl<'gc> Vm<'gc> {
                 self.jump(2);
             }
             Step::Done(value) => {
-                if matches!(value, Value::Stream(_)) {
-                    self.streams.push(value);
-                }
+                self.track_stream(value);
                 self.stack.push(value);
                 self.jump(3);
             }
@@ -1453,10 +1450,8 @@ impl<'gc> Vm<'gc> {
                 .drain(index..)
                 .filter_map(|frame| frame.code.context),
         );
-        for value in self.streams.drain(frame.stream_base..) {
-            if let Value::Stream(token) = value {
-                token.borrow_mut(mc).source.take();
-            }
+        for token in self.streams.drain(frame.stream_base..) {
+            token.borrow_mut(mc).source.take();
         }
         self.plans.truncate(frame.plan_base);
         self.stack.truncate(frame.stack_base);

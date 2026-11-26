@@ -12,6 +12,8 @@ use gc_arena::{Collect, Gc, Mutation, RefLock};
 use rill_system::resources::SourceId;
 use std::{collections::HashSet, rc::Rc};
 
+pub(super) const MIN_REGISTRY_SWEEP: usize = 256;
+
 #[derive(Clone, Copy, Collect)]
 #[collect(require_static)]
 pub enum After {
@@ -47,6 +49,31 @@ pub struct Finalizer<'gc> {
     error: Option<Error>,
 }
 impl<'gc> Vm<'gc> {
+    pub(super) fn track_stream(&mut self, value: Value<'gc>) {
+        if let Value::Stream(token) = value {
+            self.streams.push(token);
+            self.prune_retired();
+        }
+    }
+
+    pub(super) fn prune_retired(&mut self) {
+        if self.streams.len() + self.producers.len() < self.next_registry_sweep {
+            return;
+        }
+        compact(
+            &mut self.streams,
+            self.frames.iter_mut().map(|frame| &mut frame.stream_base),
+            |token| token.borrow().source.is_some(),
+        );
+        compact(
+            &mut self.producers,
+            self.frames.iter_mut().map(|frame| &mut frame.producer_base),
+            |producer| !matches!(producer.borrow().phase, Phase::Closed),
+        );
+        self.next_registry_sweep =
+            ((self.streams.len() + self.producers.len()) * 2).max(MIN_REGISTRY_SWEEP);
+    }
+
     pub(super) fn owner(&self) -> u64 {
         self.frames.last().map_or(0, |frame| frame.owner)
     }
@@ -144,6 +171,7 @@ impl<'gc> Vm<'gc> {
             .filter(|producer| active(*producer))
             .collect();
         if producers.is_empty() {
+            self.producers.truncate(base);
             return false;
         }
         self.frames.last_mut().expect("boundary frame").ip -= 1;
@@ -242,10 +270,8 @@ impl<'gc> Vm<'gc> {
                 );
             }
             Action::Invalidate(scope) => {
-                for value in &self.streams {
-                    if let Value::Stream(token) = value
-                        && token.borrow().owner == scope
-                    {
+                for token in &self.streams {
+                    if token.borrow().owner == scope {
                         token.borrow_mut(mc).source.take();
                     }
                 }
@@ -470,6 +496,34 @@ impl<'gc> Vm<'gc> {
 }
 fn active(producer: Handle<'_>) -> bool {
     !matches!(producer.borrow().phase, Phase::Closing | Phase::Closed)
+}
+
+/// Rebase nested frame checkpoints as retired entries disappear. Keep one entry per
+/// nonempty segment so statement escape checks also see already-consumed stream aliases.
+fn compact<'a, T: Copy>(
+    entries: &mut Vec<T>,
+    checkpoints: impl Iterator<Item = &'a mut usize>,
+    live: impl Fn(T) -> bool,
+) {
+    let len = entries.len();
+    let mut start = 0;
+    let mut kept = 0;
+    let mut compact_to = |end| {
+        for index in start..end {
+            let entry = entries[index];
+            if index == start || live(entry) {
+                entries[kept] = entry;
+                kept += 1;
+            }
+        }
+        start = end;
+        kept
+    };
+    for checkpoint in checkpoints {
+        *checkpoint = compact_to(*checkpoint);
+    }
+    let kept = compact_to(len);
+    entries.truncate(kept);
 }
 
 impl<'gc> Finalizer<'gc> {

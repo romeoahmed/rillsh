@@ -123,6 +123,9 @@ cleanup continues after failure and attaches release errors to the original erro
 GC never releases OS resources or invokes language cleanup. Sequential `flat_map`
 registers each dynamic inner graph, retires its callbacks and resources before advancing,
 and keeps cutoff nodes reachable until cleanup finishes.
+Long-running statements periodically drop consumed stream tokens and closed producers
+from the VM's cleanup lists. Frame checkpoints retain enough information to reject a
+consumed token that is still reachable from a result or binding.
 
 `zip` holds one tuple and pulls left to right. `merge` polls external readiness
 round-robin while preserving per-input order. Each language callback retains a VM stack

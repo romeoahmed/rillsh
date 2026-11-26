@@ -466,6 +466,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retired_flat_map_children_are_collectible_before_the_statement_returns() {
+        let source = r#"
+fn drain n = range 0 n |> flat_map { _ => seq.produce {
+  acquire: { () => () }, step: { _ => Option.None }, release: { _ _ => () }
+} } |> sum
+do {
+  let alias = items [1]
+  drain 128
+  print "first"
+  match attempt { () => do { drain 2048; print "second"; 1.0 / 0.0 } } of {
+    Result.Err {error: caught} => if caught.kind == "ArithmeticError" then () else raise caught,
+    _ => raise (error "ExpectedFailure" "division succeeded")
+  }
+  collect alias
+  {consumed: alias}
+}
+"#;
+        let mut engine = Engine::standard().unwrap();
+        engine
+            .begin(&rill_syntax::parse("children", source).unwrap())
+            .unwrap();
+        let mut live = Vec::new();
+        let error = loop {
+            match engine.step(1024) {
+                Ok(Progress::Yielded) => {}
+                Ok(Progress::Waiting) => {
+                    assert!(matches!(
+                        engine.take_request(),
+                        Some(host::Request::Write(_))
+                    ));
+                    engine.collect();
+                    live.push(engine.arena.metrics().total_gc_count());
+                    engine.resume(Ok(host::Response::Unit)).unwrap();
+                }
+                Ok(Progress::Complete) => panic!("a consumed stream escaped"),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error.kind, "ResourceEscape");
+        let [first, second] = live[..] else {
+            panic!("expected two suspended checkpoints");
+        };
+        assert!(
+            second < 2 * first,
+            "live objects grew from {first} to {second}"
+        );
+    }
+
+    #[test]
     fn discarded_recursive_closures_are_reclaimed_without_losing_published_captures() {
         let mut engine = Engine::default();
         let module = rill_syntax::parse(
