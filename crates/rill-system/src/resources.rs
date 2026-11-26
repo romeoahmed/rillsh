@@ -158,6 +158,16 @@ enum Resource {
     Reading(JoinHandle<(DirectorySource, io::Result<Option<Entry>>)>),
 }
 impl Resource {
+    async fn read_at(&mut self, index: usize) -> Result<(usize, Option<Item>), SourceError> {
+        self.next()
+            .await
+            .map(|item| (index, item))
+            .map_err(|error| SourceError::Selected {
+                index,
+                error: Box::new(error),
+            })
+    }
+
     async fn next(&mut self) -> Result<Option<Item>, SourceError> {
         match self {
             Self::FileWriter(writer) => {
@@ -265,24 +275,17 @@ impl Sources {
     /// # Errors
     /// Rejects stale keys, non-writers, and overlapping chunks.
     pub fn send(&mut self, key: SourceId, bytes: Option<bytes::Bytes>) -> io::Result<()> {
-        if let Some(Resource::FileWriter(writer)) = self.entries.get_mut(key) {
-            return bytes.map_or_else(
-                || {
-                    Err(io::Error::other(
-                        "close file sinks through resource cleanup",
-                    ))
-                },
-                |bytes| writer.send(bytes),
-            );
-        }
-        let Some(Resource::Output(output)) = self.entries.get_mut(key) else {
-            return Err(io::Error::other("process input is closed"));
-        };
-        if let Some(bytes) = bytes {
-            output.enqueue(bytes)
-        } else {
-            self.entries.remove(key);
-            Ok(())
+        match (self.entries.get_mut(key), bytes) {
+            (Some(Resource::FileWriter(writer)), Some(bytes)) => writer.send(bytes),
+            (Some(Resource::FileWriter(_)), None) => Err(io::Error::other(
+                "close file sinks through resource cleanup",
+            )),
+            (Some(Resource::Output(output)), Some(bytes)) => output.enqueue(bytes),
+            (Some(Resource::Output(_)), None) => {
+                self.entries.remove(key);
+                Ok(())
+            }
+            _ => Err(io::Error::other("process input is closed")),
         }
     }
     /// Register a regular file opened by the coordinator's joined worker.
@@ -329,56 +332,6 @@ impl Sources {
         self.entries.insert(Resource::Ready(Some(source)))
     }
 
-    /// Pull one item, retaining an in-flight worker if the future is cancelled.
-    ///
-    /// # Errors
-    /// Rejects stale keys and propagates source failures.
-    pub async fn next(&mut self, key: SourceId) -> Result<Option<Item>, SourceError> {
-        let resource = self
-            .entries
-            .get_mut(key)
-            .ok_or_else(|| io::Error::other("source is closed"))?;
-        let result = resource.next().await;
-        if matches!(result, Ok(None)) {
-            self.entries.remove(key);
-        }
-        result
-    }
-    // The common one-source case needs neither a hash table nor boxed readiness futures.
-    async fn next_one(
-        &mut self,
-        key: SourceId,
-        wait: bool,
-    ) -> Result<Option<(usize, Option<Item>)>, SourceError> {
-        use std::{
-            future::{Future, poll_fn},
-            task::Poll,
-        };
-        let resource = self.entries.get_mut(key).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "invalid source selection")
-        })?;
-        let result = {
-            let read = resource.next();
-            tokio::pin!(read);
-            poll_fn(|cx| match read.as_mut().poll(cx) {
-                Poll::Ready(result) => {
-                    Poll::Ready(result.map(|item| Some((0, item))).map_err(|error| {
-                        SourceError::Selected {
-                            index: 0,
-                            error: Box::new(error),
-                        }
-                    }))
-                }
-                Poll::Pending if wait => Poll::Pending,
-                Poll::Pending => Poll::Ready(Ok(None)),
-            })
-            .await
-        };
-        if matches!(result, Ok(Some((_, None)))) {
-            self.entries.remove(key);
-        }
-        result
-    }
     /// Poll sources in the supplied order, returning at most one item or completion.
     /// Pending reads remain owned by their resources when another input wins.
     /// The returned index refers to `keys`; an inner `None` is that source's EOF.
@@ -392,59 +345,58 @@ impl Sources {
         keys: &[SourceId],
         wait: bool,
     ) -> Result<Option<(usize, Option<Item>)>, SourceError> {
+        let (index, item) = tokio::select! {
+            biased;
+            result = self.select(keys) => result?,
+            () = std::future::ready(()), if !wait => return Ok(None),
+        };
+        if item.is_none() {
+            self.entries.remove(keys[index]);
+        }
+        Ok(Some((index, item)))
+    }
+
+    async fn select(&mut self, keys: &[SourceId]) -> Result<(usize, Option<Item>), SourceError> {
         use std::{
             collections::HashMap,
             future::{Future, poll_fn},
             task::Poll,
         };
+        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid source selection");
         if let [key] = keys {
-            return self.next_one(*key, wait).await;
+            return self
+                .entries
+                .get_mut(*key)
+                .ok_or_else(invalid)?
+                .read_at(0)
+                .await;
         }
         let positions: HashMap<_, _> = keys.iter().enumerate().map(|(i, key)| (*key, i)).collect();
-        if keys.is_empty()
-            || positions.len() != keys.len()
-            || keys.iter().any(|key| !self.entries.contains_key(*key))
-        {
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid source selection").into(),
-            );
+        if keys.is_empty() || positions.len() != keys.len() {
+            return Err(invalid().into());
         }
-        let result = {
-            // Keep readiness futures alive across Pending: dropping an AsyncFd wait
-            // unregisters its waker even though the resource itself still exists.
-            let mut reads: Vec<_> = self
-                .entries
-                .iter_mut()
-                .filter_map(|(key, resource)| {
-                    positions
-                        .get(&key)
-                        .map(|&index| (index, Box::pin(resource.next())))
-                })
-                .collect();
-            reads.sort_unstable_by_key(|(index, _)| *index);
-            poll_fn(|cx| {
-                for (index, read) in &mut reads {
-                    if let Poll::Ready(result) = read.as_mut().poll(cx) {
-                        return Poll::Ready(result.map(|item| Some((*index, item))).map_err(
-                            |error| SourceError::Selected {
-                                index: *index,
-                                error: Box::new(error),
-                            },
-                        ));
-                    }
-                }
-                if wait {
-                    Poll::Pending
-                } else {
-                    Poll::Ready(Ok(None))
-                }
+        // Keep each readiness future alive across Pending so its waker stays registered.
+        let mut reads: Vec<_> = self
+            .entries
+            .iter_mut()
+            .filter_map(|(key, resource)| {
+                let index = *positions.get(&key)?;
+                Some((index, Box::pin(resource.read_at(index))))
             })
-            .await
-        };
-        if let Ok(Some((index, None))) = &result {
-            self.entries.remove(keys[*index]);
+            .collect();
+        if reads.len() != keys.len() {
+            return Err(invalid().into());
         }
-        result
+        reads.sort_unstable_by_key(|(index, _)| *index);
+        poll_fn(|cx| {
+            for (_, read) in &mut reads {
+                if let Poll::Ready(result) = read.as_mut().poll(cx) {
+                    return Poll::Ready(result);
+                }
+            }
+            Poll::Pending
+        })
+        .await
     }
     /// Freeze every owned process group, observing stop or exit before returning.
     /// Independent background jobs are not part of this resource set.

@@ -42,7 +42,7 @@ async fn selection_preserves_source_identity_and_closes_each_exhausted_input() {
         seen.sort_unstable();
         assert_eq!(seen, ["left", "right"]);
         for key in original {
-            assert!(sources.next(key).await.is_err());
+            assert!(sources.next_ready(&[key], true).await.is_err());
             sources.close(key).await.unwrap();
         }
     })
@@ -60,6 +60,22 @@ async fn invalid_selection_does_not_consume_live_resources() {
         .unwrap()
         .into_fd();
     let live = sources.file(cwd, "data".into(), None).await.unwrap();
+    let pending = sources.external();
+    assert!(
+        sources
+            .next_ready(&[pending], false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let other = sources.external();
+    assert!(
+        sources
+            .next_ready(&[other, pending], false)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let stale = sources.external();
     sources.close(stale).await.unwrap();
     for keys in [vec![], vec![live, live], vec![live, stale], vec![stale]] {
@@ -69,8 +85,11 @@ async fn invalid_selection_does_not_consume_live_resources() {
         ));
     }
     assert!(
-        matches!(sources.next(live).await.unwrap(), Some(Item::Bytes(bytes)) if bytes == b"untouched")
+        matches!(sources.next_ready(&[pending, live], true).await.unwrap(), Some((1, Some(Item::Bytes(bytes)))) if bytes == b"untouched")
     );
-    assert!(sources.next(live).await.unwrap().is_none());
+    assert!(matches!(
+        sources.next_ready(&[live], true).await.unwrap(),
+        Some((0, None))
+    ));
     sources.close_all().await.unwrap();
 }
