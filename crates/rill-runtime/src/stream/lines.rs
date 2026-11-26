@@ -1,11 +1,14 @@
 //! Delimited Bytes decoding retains one partial record and the current shared chunk.
-use crate::{Error, value::Value};
-use gc_arena::{Collect, Mutation};
+use crate::{
+    Error,
+    value::{Blob, Value},
+};
+use gc_arena::{Collect, Gc, Mutation};
 
 #[derive(Collect)]
 #[collect(no_drop)]
 pub struct Lines<'gc> {
-    pub chunk: Option<Value<'gc>>,
+    pub chunk: Option<Gc<'gc, Blob>>,
     pub ended: bool,
     cursor: usize,
     pending: Vec<u8>,
@@ -52,7 +55,7 @@ impl<'gc> Lines<'gc> {
         })
     }
     pub fn poll(&mut self, mc: &Mutation<'gc>) -> Result<Poll<'gc>, Error> {
-        if let Some(Value::Bytes(chunk)) = self.chunk {
+        if let Some(chunk) = self.chunk {
             let available = &chunk.0[self.cursor..];
             let quantum = available.len().min(16 * 1024);
             let newline = available[..quantum]

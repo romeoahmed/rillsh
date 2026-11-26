@@ -19,7 +19,6 @@ pub struct Writer {
 }
 struct Frame {
     bytes: bytes::Bytes,
-    sent: usize,
     acknowledgement: [u8; size_of::<i32>()],
     received: usize,
 }
@@ -67,7 +66,6 @@ impl Writer {
             )?;
         self.frame = Some(Frame {
             bytes,
-            sent: 0,
             acknowledgement: [0; size_of::<i32>()],
             received: 0,
         });
@@ -90,15 +88,11 @@ impl Writer {
             if !input.flush().await? {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
-            if frame.sent == frame.bytes.len() {
+            if frame.bytes.is_empty() {
                 break;
             }
-            let end = frame
-                .sent
-                .saturating_add(crate::IO_CHUNK_BYTES)
-                .min(frame.bytes.len());
-            input.enqueue(frame.bytes.slice(frame.sent..end))?;
-            frame.sent = end;
+            let count = frame.bytes.len().min(crate::IO_CHUNK_BYTES);
+            input.enqueue(frame.bytes.split_to(count))?;
         }
         let reply = self.job.stdout.as_ref().ok_or(io::ErrorKind::BrokenPipe)?;
         while frame.received < frame.acknowledgement.len() {

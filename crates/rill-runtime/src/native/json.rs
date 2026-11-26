@@ -10,7 +10,7 @@ use serde_json::value::RawValue;
 use std::{
     fmt,
     io::{self, Write},
-    ops::Range,
+    range::Range,
 };
 
 /// Traced conversion state. No borrowed input span survives an arena mutation.
@@ -73,8 +73,9 @@ fn source(input: Value<'_>) -> Result<&[u8], Error> {
 }
 // Serde's borrowed RawValue is a subslice of this input. Retain offsets, not addresses.
 fn span(input: &[u8], raw: &RawValue) -> Range<usize> {
-    let start = raw.get().as_ptr().addr() - input.as_ptr().addr();
-    start..start + raw.get().len()
+    input
+        .subslice_range(raw.get().as_bytes())
+        .expect("borrowed JSON within input")
 }
 fn limits(options: Value<'_>) -> Result<(usize, usize), Error> {
     let Value::Record(fields) = options else {

@@ -6,7 +6,7 @@ mod merge;
 pub mod producer;
 use crate::{
     Error, native,
-    value::{List, Value},
+    value::{Blob, List, Value},
 };
 use gc_arena::{Collect, Gc, Mutation, RefLock};
 pub use machine::{Step, Task};
@@ -33,7 +33,7 @@ pub type Node<'gc> = Gc<'gc, RefLock<Option<Source<'gc>>>>;
 #[collect(no_drop)]
 pub enum Source<'gc> {
     External(#[collect(require_static)] rill_system::resources::SourceId),
-    Chunks(Value<'gc>),
+    Chunks(Gc<'gc, Blob>),
     Items(List<'gc>),
     Unfold {
         step: Value<'gc>,
@@ -71,7 +71,7 @@ pub enum Source<'gc> {
         input: Node<'gc>,
         #[collect(require_static)]
         sink: rill_system::resources::SourceId,
-        chunk: Option<Value<'gc>>,
+        chunk: Option<Gc<'gc, Blob>>,
         offset: usize,
     },
     Producer(producer::Handle<'gc>),
@@ -166,7 +166,7 @@ pub fn apply<'gc>(
                 ))
             }
         }
-        ("chunks", [value @ Value::Bytes(_)]) => Source::Chunks(*value),
+        ("chunks", [Value::Bytes(bytes)]) => Source::Chunks(*bytes),
         ("items", [Value::List(values)]) => Source::Items(*values),
         ("unfold", [step, state]) => {
             callable(*step)?;

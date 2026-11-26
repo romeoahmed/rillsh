@@ -51,13 +51,16 @@ pub(super) fn pull<'gc>(mc: &Mutation<'gc>, source: Node<'gc>) -> Pull<'gc> {
     else {
         unreachable!("through feeder")
     };
-    if let Some(Value::Bytes(bytes)) = chunk {
+    if let Some(bytes) = *chunk {
         let end = offset
             .saturating_add(rill_system::IO_CHUNK_BYTES)
             .min(bytes.0.len());
-        let bytes = bytes.0.slice(*offset..end);
+        let part = bytes.0.slice(*offset..end);
+        if end == bytes.0.len() {
+            *chunk = None;
+        }
         *offset = end;
-        return Pull::Send(*sink, bytes);
+        return Pull::Send(*sink, part);
     }
     Pull::Input(*input)
 }
@@ -78,8 +81,8 @@ pub(super) fn received<'gc>(
         unreachable!("through input continuation")
     };
     match item {
-        Some(value @ Value::Bytes(_)) => {
-            *chunk = Some(value);
+        Some(Value::Bytes(bytes)) => {
+            *chunk = Some(bytes);
             *offset = 0;
             Ok(None)
         }
@@ -93,19 +96,6 @@ pub(super) fn sink(source: Node<'_>) -> SourceId {
         unreachable!("through writer continuation")
     };
     sink
-}
-
-pub(super) fn written<'gc>(mc: &Mutation<'gc>, source: Node<'gc>) {
-    let mut data = source.borrow_mut(mc);
-    let Some(Source::Feed { chunk, offset, .. }) = &mut *data else {
-        unreachable!("through write continuation")
-    };
-    if let Some(Value::Bytes(bytes)) = chunk
-        && *offset == bytes.0.len()
-    {
-        *chunk = None;
-        *offset = 0;
-    }
 }
 
 pub(super) fn connect<'gc>(

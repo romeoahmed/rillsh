@@ -306,7 +306,7 @@ impl<'gc> Task<'gc> {
                     wait: true,
                 })));
             }
-            Action::FeedWritten(source) => self.feed_written(mc, source)?,
+            Action::FeedWritten(source) => self.feed_written(source)?,
             Action::External(source) => {
                 let reply = self.reply.take().expect("source response");
                 let (_, values) = super::merge::ready(reply)?;
@@ -378,7 +378,7 @@ impl<'gc> Task<'gc> {
         };
         let mut buffer = buffer.borrow_mut(mc);
         match self.item.take() {
-            Some(value @ Value::Bytes(_)) => buffer.chunk = Some(value),
+            Some(Value::Bytes(bytes)) => buffer.chunk = Some(bytes),
             Some(_) => return Err(Error::type_error("lines requires Bytes chunks")),
             None => buffer.ended = true,
         }
@@ -531,7 +531,7 @@ impl<'gc> Task<'gc> {
         }
         Ok(None)
     }
-    fn feed_written(&mut self, mc: &Mutation<'gc>, source: Node<'gc>) -> Result<(), Error> {
+    fn feed_written(&mut self, source: Node<'gc>) -> Result<(), Error> {
         let (_, response) = super::merge::ready(self.reply.take().expect("write response"))?;
         let Value::List(values) = response else {
             unreachable!("write response list")
@@ -540,7 +540,6 @@ impl<'gc> Task<'gc> {
             unreachable!("write acknowledgment")
         };
         if *open {
-            super::feed::written(mc, source);
             self.actions.push(Action::Pull(source));
         } else {
             self.settle_graph();
@@ -683,11 +682,8 @@ impl<'gc> Task<'gc> {
                 *source.borrow_mut(mc) =
                     Some(values.suffix(1).map_or(Source::Empty, Source::Items));
             }
-            Source::Chunks(value) => {
-                let Value::Bytes(bytes) = value else {
-                    unreachable!("byte source")
-                };
-                self.item = (!bytes.0.is_empty()).then_some(value);
+            Source::Chunks(bytes) => {
+                self.item = (!bytes.0.is_empty()).then_some(Value::Bytes(bytes));
                 *source.borrow_mut(mc) = Some(Source::Empty);
             }
             Source::Unfold { step, state } => {
