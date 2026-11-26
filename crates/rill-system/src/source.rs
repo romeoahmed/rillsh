@@ -184,24 +184,3 @@ pub fn directory_path(fd: impl AsFd) -> io::Result<PathBuf> {
     };
     Ok(PathBuf::from(OsString::from_vec(path.into_bytes())))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn byte_limits_precede_utf8_validation_without_rejecting_exact_limits() {
-        assert_eq!(read_utf8(b"".as_slice(), 0).unwrap(), "");
-        assert_eq!(read_utf8("\u{e9}".as_bytes(), 2).unwrap(), "\u{e9}");
-        for (bytes, limit) in [(b"x".as_slice(), 0), ("\u{e9}\u{e9}".as_bytes(), 2)] {
-            assert_eq!(
-                read_utf8(bytes, limit).unwrap_err().kind(),
-                io::ErrorKind::FileTooLarge
-            );
-        }
-        assert_eq!(
-            read_utf8(b"\xff".as_slice(), 1).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-    }
-}

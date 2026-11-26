@@ -454,6 +454,8 @@ rather than publishing a truncated record. Chunk boundaries do not change record
 
 `read_file path` opens a regular file and returns a scoped Bytes stream. `read_bytes`
 and `fs.read_bytes_with {max_bytes}` explicitly collect it (64 MiB default).
+`read_text` can read a known regular file through a directory that grants search
+permission alone.
 `write_file path stream` truncates a regular file, consumes Bytes chunks and closes it;
 `append_file` appends instead. Open/type errors occur before input is consumed. Paths
 resolve against the session directory when opening, and live descriptors survive `cd`.

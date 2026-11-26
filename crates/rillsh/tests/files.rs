@@ -43,6 +43,31 @@ fn file_streams_round_trip_binary_data_and_append() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("LimitExceeded"));
 }
 #[test]
+fn reading_known_text_paths_only_requires_directory_search_permission() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("private");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("known"), "é").unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o111)).unwrap();
+    let output = run(
+        root.path(),
+        r#"
+        fn read_known limit = fs.read_text_with {max_bytes: limit} "private/known"
+        print (read_known 2)
+        merge [items [2] |> map read_known] |> each print
+        match attempt { () => read_known 1 } of {
+          Result.Err {error} => print error.kind,
+          _ => ()
+        }
+    "#,
+    );
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    success(&output);
+    assert_eq!(output.stdout, "é\né\nLimitExceeded\n".as_bytes());
+}
+
+#[test]
 fn plan_redirects_are_ordered_and_environment_removal_is_local() {
     let directory = tempfile::tempdir().unwrap();
     let output = run(

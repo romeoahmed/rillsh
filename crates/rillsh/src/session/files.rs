@@ -38,8 +38,6 @@ pub fn module(mut file: rill_system::source::SourceFile) -> io::Result<Response>
     Ok(Response::ModuleText { file, text })
 }
 pub fn text(cwd: &OwnedFd, path: &Path, max_bytes: usize) -> io::Result<Response> {
-    rill_system::source::Directory::relative(cwd, Path::new("."))?
-        .source(path)?
-        .read(max_bytes)
-        .map(Response::Text)
+    let file = rill_system::resources::open_file(cwd, path, None)?;
+    rill_system::source::read_utf8(std::fs::File::from(file), max_bytes).map(Response::Text)
 }
