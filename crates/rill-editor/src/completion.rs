@@ -32,49 +32,42 @@ impl Request {
 }
 
 struct Pending {
+    queued: Option<Request>,
     reply: oneshot::Receiver<Vec<(String, String)>>,
     span: Span,
     paths: bool,
     at_end: bool,
     locals: Vec<String>,
 }
+enum Lookup {
+    Pending(Pending),
+    Ready(Suggestions),
+}
+
 /// A completer is recreated at each entry boundary so cached metadata cannot cross publication.
 pub(crate) struct Completion {
     sender: mpsc::Sender<Request>,
-    origin: Option<CompletionOrigin>,
-    pending: Option<Pending>,
-    queued: Option<Request>,
-    ready: Option<Suggestions>,
+    active: Option<(CompletionOrigin, Lookup)>,
 }
 impl Completion {
     pub const fn new(sender: mpsc::Sender<Request>) -> Self {
         Self {
             sender,
-            origin: None,
-            pending: None,
-            queued: None,
-            ready: None,
+            active: None,
         }
     }
 }
 impl Completer for Completion {
     fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
-        if self
-            .origin
-            .as_ref()
-            .is_some_and(|origin| origin.matches(line, pos))
+        if let Some((origin, lookup)) = &self.active
+            && origin.matches(line, pos)
         {
-            return self
-                .ready
-                .as_ref()
-                .map_or(CompletionResult::Pending, |ready| {
-                    CompletionResult::fresh(ready.clone())
-                });
+            return match lookup {
+                Lookup::Pending(_) => CompletionResult::Pending,
+                Lookup::Ready(ready) => CompletionResult::fresh(ready.clone()),
+            };
         }
-        self.pending = None;
-        self.queued = None;
-        self.ready = None;
-        self.origin = None;
+        self.active = None;
         let target = query(line, pos)
             .map(Target::Names)
             .or_else(|| path_query(line, pos).map(Target::Paths));
@@ -96,33 +89,35 @@ impl Completer for Completion {
             Target::Names(query) => &query.span,
             Target::Paths(query) => &query.span,
         };
-        self.origin = Some(CompletionOrigin::new(line, pos));
-        let span = Span {
-            start: range.start,
-            end: range.end,
-        };
+        let span = Span::new(range.start, range.end);
         let paths = matches!(target, Target::Paths(_));
         let (reply, receiver) = oneshot::channel();
-        self.queued = Some(Request { target, reply });
-        self.pending = Some(Pending {
-            reply: receiver,
-            span,
-            paths,
-            at_end: pos == line.len(),
-            locals,
-        });
+        self.active = Some((
+            CompletionOrigin::new(line, pos),
+            Lookup::Pending(Pending {
+                queued: Some(Request { target, reply }),
+                reply: receiver,
+                span,
+                paths,
+                at_end: pos == line.len(),
+                locals,
+            }),
+        ));
         CompletionResult::Pending
     }
     fn poll_completion(&mut self) -> CompletionStatus {
-        if let Some(request) = self.queued.take() {
-            match self.sender.try_send(request) {
-                Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
-                Err(mpsc::error::TrySendError::Full(request)) => self.queued = Some(request),
-            }
-        }
-        let Some(pending) = &mut self.pending else {
+        let Some((_, lookup)) = &mut self.active else {
             return CompletionStatus::Idle;
         };
+        let Lookup::Pending(pending) = lookup else {
+            return CompletionStatus::Idle;
+        };
+        if let Some(request) = pending.queued.take()
+            && let Err(mpsc::error::TrySendError::Full(request)) = self.sender.try_send(request)
+        {
+            pending.queued = Some(request);
+            return CompletionStatus::Pending;
+        }
         let candidates = match pending.reply.try_recv() {
             Ok(candidates) => candidates,
             Err(oneshot::error::TryRecvError::Empty) => return CompletionStatus::Pending,
@@ -135,7 +130,7 @@ impl Completer for Completion {
                 .map(|name| (name, "Local binding".into())),
         );
         let mut remaining = 1024_usize * 1024;
-        self.ready = Some(
+        *lookup = Lookup::Ready(
             candidates
                 .into_iter()
                 .take(200)
@@ -182,7 +177,6 @@ impl Completer for Completion {
                 })
                 .collect(),
         );
-        self.pending = None;
         CompletionStatus::Ready
     }
 }
