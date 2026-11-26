@@ -100,8 +100,7 @@ mod tests {
             })
             .collect();
         let names = candidates(fields.iter().map(|(name, value)| (name, value)), "");
-        assert!(!names.is_empty());
-        assert!(names.len() < fields.len());
+        assert!((1..fields.len()).contains(&names.len()));
         let bytes: usize = names
             .iter()
             .map(|(name, kind)| name.len() + kind.len())

@@ -40,7 +40,7 @@ impl Capture {
                 break;
             }
             if retained
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                     used.checked_add(chunk.len())
                         .filter(|total| *total <= limit)
                 })

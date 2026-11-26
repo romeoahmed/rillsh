@@ -7,7 +7,7 @@ fn diagnostic(source: &str) -> String {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, b"");
     String::from_utf8(output.stderr).unwrap()
 }
 

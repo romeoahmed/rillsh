@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(paths[1].as_os_str().as_bytes(), b"line\nname");
         assert!(decode(b"missing-terminator", 1024).is_err());
         assert!(decode(b"\0", 1024).is_err());
-        assert!(decode(b"", 0).unwrap().is_empty());
+        assert_eq!(decode(b"", 0).unwrap(), Vec::<PathBuf>::new());
         assert_eq!(
             Error::from(decode(b"a\0b\0", 4).unwrap_err()).kind,
             "LimitExceeded"

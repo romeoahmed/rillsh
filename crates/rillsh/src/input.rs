@@ -164,7 +164,7 @@ impl Plain {
         let result = self.read_entry(session, notifications, &mut reader).await;
         // Joining the reader precedes queue flushing, error reporting and all execution.
         reader.close().await?;
-        if matches!(result, Ok(Signal::CtrlC)) {
+        if matches!(result, Ok(Signal::CtrlC(_))) {
             session.terminal().cancel_input()?;
         }
         result
@@ -191,7 +191,7 @@ impl Plain {
                         match event {
                             InputEvent::Interrupt => {
                                 self.pending.clear();
-                                return Ok(Signal::CtrlC);
+                                return Ok(Signal::CtrlC(String::new()));
                             }
                             InputEvent::Suspend => {
                                 reader.pause().await?;

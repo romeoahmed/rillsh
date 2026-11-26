@@ -62,8 +62,8 @@ impl Terminal {
         tcsetwinsize(
             &slave,
             Winsize {
-                ws_row: 24,
-                ws_col: 80,
+                ws_row: vt100::Parser::DEFAULT_ROWS.get(),
+                ws_col: vt100::Parser::DEFAULT_COLS.get(),
                 ws_xpixel: 0,
                 ws_ypixel: 0,
             },
@@ -96,7 +96,12 @@ impl Terminal {
             master: Some(master),
             slave: Some(retained_slave),
             child: command.spawn()?,
-            parser: vt100::Parser::new_with_callbacks(24, 80, 0, Replies::default()),
+            parser: vt100::Parser::new_with_callbacks(
+                vt100::Parser::DEFAULT_ROWS,
+                vt100::Parser::DEFAULT_COLS,
+                0,
+                Replies::default(),
+            ),
             home,
             output: Vec::new(),
             initial_prompt_row: None,
@@ -286,7 +291,10 @@ fn editor_suspension_restores_modes_and_retains_the_unsubmitted_entry() -> io::R
     let waiter = std::thread::spawn(move || {
         let _ = sender.send(waitpid(Some(pid), WaitOptions::UNTRACED));
     });
+    let edit_row = terminal.parser.screen().cursor_position().0;
     terminal.send(b"\x1a")?;
+    // Answer Reedline's cursor query until the shell finishes the line before stopping.
+    terminal.until(|screen| screen.cursor_position() == (edit_row + 1, 0))?;
     let (_, status) = receiver
         .recv_timeout(Duration::from_secs(10))
         .map_err(io::Error::other)??
@@ -299,9 +307,13 @@ fn editor_suspension_restores_modes_and_retains_the_unsubmitted_entry() -> io::R
             .local_modes
             .contains(rustix::termios::LocalModes::ICANON)
     );
-    terminal.parser = vt100::Parser::new_with_callbacks(24, 80, 0, Replies::default());
     kill_process(pid, Signal::CONT)?;
-    terminal.until(|screen| screen.contents().contains("rill> print \"after resume\""))?;
+    terminal.until(|screen| {
+        let (row, column) = screen.cursor_position();
+        let entry = "rill> print \"after resume\"";
+        usize::from(column) == entry.len()
+            && screen.rows(0, column).nth(usize::from(row)).as_deref() == Some(entry)
+    })?;
     terminal.send(b"\r")?;
     terminal.until(|screen| {
         screen.contents().lines().any(|line| line == "after resume")
@@ -1393,13 +1405,13 @@ fn blocked_launch_setup_can_stop_and_cancel_without_releasing_targets() -> io::R
         terminal.until(|s| {
             s.contents().contains("] stopped") && s.contents().trim_end().ends_with("rill>")
         })?;
-        assert!(std::fs::read(&marker)?.is_empty());
+        assert_eq!(std::fs::read(&marker)?, b"");
         terminal.send(b"cancel (jobs ())[0].handle; 21 * 2\r")?;
         terminal.until(|s| {
             s.contents().lines().any(|line| line == "42")
                 && s.contents().trim_end().ends_with("rill>")
         })?;
-        assert!(std::fs::read(&marker)?.is_empty());
+        assert_eq!(std::fs::read(&marker)?, b"");
         terminal.send(b"\x04")?;
         terminal.wait_for_exit()?;
     }

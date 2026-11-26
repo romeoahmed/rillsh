@@ -210,8 +210,7 @@ mod tests {
         );
         assert_eq!(completion.poll_completion(), CompletionStatus::Ready);
         let result = completion.complete(line, line.len());
-        assert!(!result.suggestions().is_empty());
-        assert!(result.suggestions().len() < 200);
+        assert!((1..200).contains(&result.suggestions().len()));
         let retained: usize = result
             .suggestions()
             .iter()
@@ -313,12 +312,7 @@ mod tests {
             Some("Local binding")
         );
         let line = "let text = missing (); text.sc";
-        assert!(
-            completion
-                .complete(line, line.len())
-                .suggestions()
-                .is_empty()
-        );
+        assert_eq!(completion.complete(line, line.len()).suggestions(), []);
         assert_eq!(completion.poll_completion(), CompletionStatus::Idle);
         assert!(receiver.try_recv().is_err());
         assert!(completion.complete("text.sc", 7).is_pending());
@@ -347,14 +341,14 @@ mod tests {
         assert_eq!(completion.poll_completion(), CompletionStatus::Pending);
         drop(receiver);
         assert_eq!(completion.poll_completion(), CompletionStatus::Ready);
-        assert!(completion.complete("fi", 1).suggestions().is_empty());
+        assert_eq!(completion.complete("fi", 1).suggestions(), []);
     }
 
     #[test]
     fn unsupported_contexts_and_dropped_editors_never_leave_live_requests() {
         let (sender, mut receiver) = mpsc::channel(1);
         let mut completion = Completion::new(sender);
-        assert!(completion.complete("# comment", 9).suggestions().is_empty());
+        assert_eq!(completion.complete("# comment", 9).suggestions(), []);
         assert!(receiver.try_recv().is_err());
         assert!(completion.complete("module.fi", 9).is_pending());
         assert_eq!(completion.poll_completion(), CompletionStatus::Pending);

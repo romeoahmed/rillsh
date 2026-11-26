@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 rill-syntax.workspace = true
-reedline = { workspace = true, features = ["external_printer"] }
+reedline.workspace = true
 nu-ansi-term.workspace = true
 xdg.workspace = true
 tokio = { workspace = true, features = ["sync"] }

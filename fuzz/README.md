@@ -35,7 +35,7 @@ limit in the target:
 Follow [cargo-afl](https://github.com/rust-fuzz/afl.rs) for platform prerequisites:
 
 ```sh
-cargo install cargo-afl --locked
+cargo install cargo-afl --version '~0.18' --locked
 cargo afl build --manifest-path fuzz/Cargo.toml --locked
 mkdir -p fuzz/target/findings
 cargo afl fuzz -i fuzz/corpus/syntax -o fuzz/target/findings/syntax -V 60 -G 8192 -- fuzz/target/debug/syntax

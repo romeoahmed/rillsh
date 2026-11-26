@@ -102,7 +102,7 @@ fn external_commands_do_not_inherit_unrelated_descriptors() -> io::Result<()> {
                 !output.status.success(),
                 "an unrelated descriptor reached the target"
             );
-            assert!(output.stdout.is_empty());
+            assert_eq!(output.stdout, b"");
         } else {
             // Prove the fixture actually passes a readable descriptor across exec.
             assert!(
@@ -486,7 +486,7 @@ fn cutoff_preserves_a_nonzero_exit_from_the_producers_termination_handler() {
     );
     assert_eq!(output.status.code(), Some(7));
     assert!(String::from_utf8_lossy(&output.stderr).contains("ProcessError"));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, b"");
 }
 
 #[test]
@@ -634,7 +634,7 @@ write_bytes copied.stdout
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"erroutmoreerror\xff");
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, b"");
     assert_eq!(
         std::fs::read(directory.path().join(native))?,
         b"outmoreerror"
@@ -674,7 +674,7 @@ print (string (glob "missing*" == [] and glob "" == []))
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"true\ntrue\ntrue\n");
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, b"");
     Ok(())
 }
 
@@ -689,7 +689,7 @@ fn diagnostic_color_obeys_destination_and_explicit_override() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, b"");
         assert_eq!(output.stderr.contains(&0x1b), colored);
     }
 }
@@ -702,5 +702,5 @@ fn materialization_accounts_for_owned_job_plans() {
     ));
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("LimitExceeded"));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, b"");
 }

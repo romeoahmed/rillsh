@@ -57,7 +57,7 @@ fn plan_redirects_are_ordered_and_environment_removal_is_local() {
     );
     success(&output);
     assert_eq!(output.stdout, b"absenterrpresent");
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, b"");
 }
 #[test]
 fn caught_process_failure_retains_exit_status_and_stage() {
@@ -90,7 +90,7 @@ fn source_tools_never_execute_or_resolve_imports() {
                 "import 'missing.rill' as missing\ndo {\n  print 'effect'\n}\n"
             );
         } else {
-            assert!(output.stdout.is_empty());
+            assert_eq!(output.stdout, b"");
         }
     }
 }

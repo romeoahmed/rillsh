@@ -51,7 +51,7 @@ impl Editor {
                     .use_bracketed_paste(true)
                     .with_quick_completions(true)
                     .with_break_signal(Arc::clone(&control.wake))
-                    .with_external_printer(notifications.0.clone())
+                    .with_external_printer(notifications.clone())
                     .with_history(Box::new(history))
                     .with_history_exclusion_prefix(Some(" ".into()))
                     .with_edit_mode(Box::new(keys::bindings()))
@@ -137,7 +137,7 @@ impl Editor {
             .take()
             .ok_or_else(|| io::Error::other("editor state is already in use"))?;
         let result = match line.read_line(&RillPrompt(self.color, &self.context)) {
-            Ok(Signal::ExternalBreak(_)) => {
+            Ok(Signal::ExternalBreak(buffer)) => {
                 if !self.control.discard.swap(false, Ordering::Relaxed) {
                     self.line = Some(line);
                     return Ok(Signal::HostCommand("suspend".into()));
@@ -146,7 +146,7 @@ impl Editor {
                 line = line.with_immediately_accept(true);
                 let result = line.read_line(&RillPrompt(self.color, &self.context));
                 line = line.with_immediately_accept(false);
-                result.map(|_| Signal::CtrlC)
+                result.map(|_| Signal::CtrlC(buffer))
             }
             result => result,
         };
@@ -188,17 +188,39 @@ impl Control {
     }
 }
 /// A nonblocking notification endpoint; it never writes over the active prompt.
-#[derive(Clone, Default)]
-pub struct Notifications(reedline::ExternalPrinter<String>);
+#[derive(Clone)]
+pub struct Notifications {
+    sender: std::sync::mpsc::SyncSender<String>,
+    printer: Arc<Mutex<reedline::ExternalPrinter<String>>>,
+}
+impl Default for Notifications {
+    fn default() -> Self {
+        let printer = reedline::ExternalPrinter::default();
+        Self {
+            sender: printer.sender(),
+            printer: Arc::new(Mutex::new(printer)),
+        }
+    }
+}
 impl Notifications {
     /// Drain queued messages at a plain-input prompt boundary.
     pub fn drain(&self) -> impl Iterator<Item = String> + '_ {
-        self.0.receiver().try_iter()
+        std::iter::from_fn(|| {
+            self.printer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_line()
+        })
     }
     /// Queue one message. A full queue leaves retry policy with the coordinator.
     #[must_use]
     pub fn try_print(&self, message: String) -> bool {
-        self.0.sender().try_send(message).is_ok()
+        self.sender.try_send(message).is_ok()
+    }
+}
+impl reedline::ExternalOutput for Notifications {
+    fn drain(&mut self) -> io::Result<Vec<String>> {
+        Ok(Self::drain(self).collect())
     }
 }
 
@@ -319,6 +341,21 @@ impl Prompt for RillPrompt<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rich_and_plain_prompts_share_pending_notifications() {
+        let plain = Notifications::default();
+        let mut rich = plain.clone();
+        assert!(plain.try_print("first".into()));
+        assert!(plain.try_print("second".into()));
+        assert_eq!(
+            reedline::ExternalOutput::drain(&mut rich).unwrap(),
+            ["first", "second"]
+        );
+        assert!(rich.try_print("third".into()));
+        drop(rich);
+        assert_eq!(plain.drain().collect::<Vec<_>>(), ["third"]);
+    }
 
     #[test]
     fn only_complete_valid_input_is_retained_for_submission() {

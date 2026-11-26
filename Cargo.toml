@@ -12,18 +12,18 @@ license = "MIT"
 ariadne = "0.6"
 bytes = "1"
 cc = "1"
-chumsky = "0.13.0"
+chumsky = "0.14"
 clap = "4"
 criterion = "0.8"
 gc-arena = "0.7"
 indexmap = "2"
 insta = "1"
 libc = "0.2"
-logos = "0.16.1"
+logos = "0.16"
 nu-ansi-term = "0.50"
 num-traits = "0.2"
 proptest = "1"
-reedline = { version = "0.51", default-features = false }
+reedline = { version = "0.53", default-features = false }
 rill-editor = { path = "crates/rill-editor" }
 rill-runtime = { path = "crates/rill-runtime" }
 rill-syntax = { path = "crates/rill-syntax" }
@@ -34,12 +34,12 @@ serde_json = "1"
 slotmap = "1"
 tempfile = "3"
 thiserror = "2"
-tokio = "1"
+tokio = "1.54"
 tree-sitter = "0.27"
 tree-sitter-language = "0.1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
-vt100 = "0.16"
+vt100 = "0.18"
 xdg = "3"
 
 [workspace.lints.clippy]
@@ -55,4 +55,4 @@ unfulfilled_lint_expectations = "deny"
 insta.opt-level = 3
 similar.opt-level = 3
 proptest.opt-level = 3
-rand_chacha.opt-level = 3
+chacha20.opt-level = 3

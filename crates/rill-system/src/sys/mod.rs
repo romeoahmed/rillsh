@@ -4,8 +4,9 @@ use std::{
     ffi::{CStr, CString},
     io,
     mem::MaybeUninit,
-    os::fd::{AsRawFd, BorrowedFd},
+    os::fd::{AsRawFd, BorrowedFd, OwnedFd},
 };
+use tokio::io::unix::AsyncFd;
 
 struct Actions(libc::posix_spawn_file_actions_t);
 impl Actions {
@@ -149,7 +150,7 @@ pub fn exec(program: &CStr, argv: &[CString]) -> io::Error {
 
 /// The coordinator creates pipes and spawns children serially, with no await between
 /// Apple's pipe and fcntl calls. No other Rill thread launches subprocesses.
-pub fn pipe() -> io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     #[cfg(target_os = "linux")]
     {
         Ok(rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?)
@@ -161,6 +162,14 @@ pub fn pipe() -> io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
         rustix::io::fcntl_setfd(&write, rustix::io::FdFlags::CLOEXEC)?;
         Ok((read, write))
     }
+}
+
+pub fn readiness(fd: OwnedFd) -> io::Result<AsyncFd<OwnedFd>> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+
+    fcntl_setfl(&fd, fcntl_getfl(&fd)? | OFlags::NONBLOCK)?;
+    // SAFETY: AsyncFd owns the OwnedFd, which keeps the same descriptor open until deregistration.
+    unsafe { AsyncFd::register(fd) }.map_err(Into::into)
 }
 
 /// Restore executable signal and descriptor conventions in the isolated helper.

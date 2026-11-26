@@ -335,7 +335,7 @@ async fn interactive(session: &mut session::Session, options: &Options) -> u8 {
                 Ok(()) => return 0,
                 Err(error) => diagnostic::message(error),
             },
-            Ok(rill_editor::Signal::CtrlC) => input.status = 130,
+            Ok(rill_editor::Signal::CtrlC(_)) => input.status = 130,
             Ok(_) => {}
             Err(error)
                 if matches!(

@@ -78,7 +78,7 @@ fn evaluation(c: &mut Criterion) {
         ("completion/wide-record", "namespace.field_09"),
     ] {
         let query = rill_syntax::completion::query(input, input.len()).unwrap();
-        assert!(!metadata.complete(&query).is_empty());
+        assert_ne!(metadata.complete(&query), []);
         c.bench_function(name, |b| {
             b.iter(|| metadata.complete(std::hint::black_box(&query)));
         });

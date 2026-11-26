@@ -53,7 +53,7 @@ async fn gated_pipeline_preserves_output_and_exit_status() {
         "stderr: {}",
         String::from_utf8_lossy(&stderr)
     );
-    assert!(stderr.is_empty());
+    assert_eq!(stderr, b"");
     assert_eq!(state.unwrap(), State::Finished);
     assert_eq!(
         job.terminations(),
@@ -167,7 +167,7 @@ async fn glob_worker_keeps_directory_identity_across_rename_and_path_replacement
     );
     assert_eq!(state.unwrap(), State::Finished);
     assert_eq!(stdout, b"kept\0");
-    assert!(stderr.is_empty());
+    assert_eq!(stderr, b"");
     assert_eq!(job.terminations(), [Some(Termination::Exited(0))]);
     job.reap().unwrap();
 }

@@ -73,7 +73,7 @@ fn acquisition_is_lazy_and_release_observes_the_last_successful_state() {
     for source in ["counting 3 |> close", "counting 3 |> take 0 |> collect"] {
         let mut events = Vec::new();
         run(&mut engine, source, &mut events, None).unwrap();
-        assert!(events.is_empty());
+        assert_eq!(events, Vec::<String>::new());
     }
     let mut events = Vec::new();
     run(&mut engine, "counting 3 |> collect", &mut events, None).unwrap();
@@ -205,7 +205,7 @@ seq.produce {
     )
     .unwrap_err();
     assert_eq!(error.kind, "AcquireFailure");
-    assert!(events.is_empty());
+    assert_eq!(events, Vec::<String>::new());
     for source in [
         "seq.produce {acquire: 1, step: identity, release: identity} |> close",
         "seq.produce {acquire: identity, step: identity, release: identity, extra: 0} |> close",

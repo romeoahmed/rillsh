@@ -56,7 +56,7 @@ jobs:
         with:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo install tree-sitter-cli --version 0.27.0 --locked
+      - run: cargo install tree-sitter-cli --version 0.27.2 --locked
       - run: tree-sitter generate --js-runtime native
         working-directory: crates/tree-sitter-rill
       - run: git diff --exit-code -- crates/tree-sitter-rill/src
@@ -82,7 +82,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
       - run: cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings
-      - run: cargo install cargo-afl --version 0.18.2 --locked
+      - run: cargo install cargo-afl --version '~0.18' --locked
       - run: cargo afl build --manifest-path fuzz/Cargo.toml --locked
       - name: Configure the ephemeral fuzz runner
         run: cargo afl system-config

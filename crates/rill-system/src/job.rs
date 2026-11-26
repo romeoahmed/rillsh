@@ -1,7 +1,7 @@
 //! Gated process-group launch and single-owner child observation.
-use crate::{plan::Plan, sys};
+use crate::{plan::Plan, sys, sys::readiness};
 use rustix::{
-    fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl, open},
+    fs::{Mode, OFlags, open},
     io::{Errno, fcntl_dupfd_cloexec, read, write},
     process::{
         Pid, Signal, WaitId, WaitIdOptions, WaitOptions, WaitStatus, kill_process_group, waitid,
@@ -587,10 +587,6 @@ fn duplicate(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
 }
 fn cstring(bytes: &[u8]) -> io::Result<CString> {
     CString::new(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
-}
-fn readiness(fd: OwnedFd) -> io::Result<AsyncFd<OwnedFd>> {
-    fcntl_setfl(&fd, fcntl_getfl(&fd)? | OFlags::NONBLOCK)?;
-    AsyncFd::new(fd)
 }
 /// Read one ready pipe chunk. Empty output means EOF; EINTR and readiness races retry.
 ///

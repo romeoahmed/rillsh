@@ -20,10 +20,10 @@ scaffolded by `tree-sitter init`; ordinary generation does not rewrite them.
 
 ## Regenerate and verify
 
-Run inside this package with Tree-sitter CLI 0.27.0:
+Run inside this package with Tree-sitter CLI 0.27.2:
 
 ```sh
-cargo install tree-sitter-cli --version 0.27.0 --locked
+cargo install tree-sitter-cli --version 0.27.2 --locked
 tree-sitter generate --js-runtime native
 tree-sitter test
 ```

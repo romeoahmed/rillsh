@@ -19,13 +19,13 @@ fn completion_follows_publication_and_survives_collection() {
     engine
         .begin(&parse("staged", "let unpublished = 42").unwrap())
         .unwrap();
-    assert!(names(&engine, "unpub").is_empty());
+    assert_eq!(names(&engine, "unpub"), Vec::<String>::new());
     while engine.step(1).unwrap() != Progress::Complete {
         engine.collect();
     }
     assert_eq!(names(&engine, "unpub"), ["unpublished"]);
     assert!(finish(&mut engine, "let discarded = 42; 1 / 0").is_err());
-    assert!(names(&engine, "discar").is_empty());
+    assert_eq!(names(&engine, "discar"), Vec::<String>::new());
     finish(&mut engine, "let unpublished = {nested: {answer: 42}}").unwrap();
     engine.collect();
     assert_eq!(names(&engine, "unpublished.nested."), ["answer"]);
@@ -44,11 +44,11 @@ let data = {else: 1, safe: dangerous, "not an identifier": 2, "escape\u{1b}": 3}
 "#,
     )
     .unwrap();
-    assert!(names(&engine, "dangerous.").is_empty());
+    assert_eq!(names(&engine, "dangerous."), Vec::<String>::new());
     assert_eq!(names(&engine, "data."), ["else", "safe"]);
     assert_eq!(names(&engine, "boxed.value."), ["answer"]);
     assert_eq!(names(&engine, "Option."), ["None", "Some"]);
-    assert!(names(&engine, "missing.field.").is_empty());
+    assert_eq!(names(&engine, "missing.field."), Vec::<String>::new());
     assert_eq!(
         engine.complete(&query("danger", 6).unwrap()),
         [("dangerous".into(), "Function: dangerous ()".into())]

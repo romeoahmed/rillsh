@@ -32,6 +32,9 @@ fn posix_patterns_exclude_hidden_names_and_sort_by_bytes() {
         [b"a".as_slice(), b"b", "\u{1f30a}".as_bytes()]
     );
     assert_eq!(expand(b".[a-z]*").unwrap(), [PathBuf::from(".hidden")]);
-    assert!(rill_system::glob::expand(c"").unwrap().is_empty());
-    assert!(expand(b"missing*").unwrap().is_empty());
+    assert_eq!(
+        rill_system::glob::expand(c"").unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    assert_eq!(expand(b"missing*").unwrap(), Vec::<PathBuf>::new());
 }
