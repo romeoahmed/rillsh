@@ -22,9 +22,8 @@ unicode-width.workspace = true
 workspace = true
 
 [dev-dependencies]
-slotmap.workspace = true
 tempfile.workspace = true
-proptest.workspace = true
+proptest = { workspace = true, features = ["std"] }
 criterion.workspace = true
 
 [[bench]]

@@ -22,7 +22,7 @@ libc = "0.2"
 logos = "0.16"
 nu-ansi-term = "0.50"
 num-traits = "0.2"
-proptest = "1"
+proptest = { version = "1", default-features = false }
 reedline = { version = "0.53", default-features = false }
 rill-editor = { path = "crates/rill-editor" }
 rill-runtime = { path = "crates/rill-runtime" }

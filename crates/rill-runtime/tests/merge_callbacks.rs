@@ -4,8 +4,7 @@ use rill_runtime::{
     host::{Request, Response},
     value::Value,
 };
-use rill_system::resources::{Item, SourceError, SourceId};
-use slotmap::SlotMap;
+use rill_system::resources::{Item, SourceError, Sources};
 
 fn drive(engine: &mut Engine, mut service: impl FnMut(Request) -> Response) -> Result<(), Error> {
     loop {
@@ -29,9 +28,9 @@ fn drive(engine: &mut Engine, mut service: impl FnMut(Request) -> Response) -> R
 
 #[test]
 fn a_deferred_host_wait_is_cancelled_when_its_peer_completes() {
-    let mut keys = SlotMap::<SourceId, ()>::with_key();
-    let operation = keys.insert(());
-    let peer = keys.insert(());
+    let mut sources = Sources::default();
+    let operation = sources.external();
+    let peer = sources.external();
     let mut engine = Engine::standard().unwrap();
     engine
         .begin(
@@ -95,8 +94,8 @@ fn a_deferred_host_wait_is_cancelled_when_its_peer_completes() {
 
 #[test]
 fn nested_deferred_failure_reaches_the_original_callback_handler() {
-    let mut keys = SlotMap::<SourceId, ()>::with_key();
-    let operation = keys.insert(());
+    let mut sources = Sources::default();
+    let operation = sources.external();
     let mut engine = Engine::standard().unwrap();
     engine
         .begin(
@@ -138,9 +137,9 @@ fn nested_deferred_failure_reaches_the_original_callback_handler() {
 
 #[test]
 fn blocked_producer_callback_does_not_delay_a_ready_peer_or_its_cutoff() {
-    let mut keys = SlotMap::<SourceId, ()>::with_key();
-    let slow = keys.insert(());
-    let peer = keys.insert(());
+    let mut sources = Sources::default();
+    let slow = sources.external();
+    let peer = sources.external();
     let mut engine = Engine::standard().unwrap();
     engine
         .begin(
@@ -200,8 +199,8 @@ fn blocked_producer_callback_does_not_delay_a_ready_peer_or_its_cutoff() {
 
 #[test]
 fn source_failure_is_caught_inside_its_callback_before_other_inputs_are_closed() {
-    let mut keys = SlotMap::<SourceId, ()>::with_key();
-    let source = keys.insert(());
+    let mut sources = Sources::default();
+    let source = sources.external();
     let mut engine = Engine::standard().unwrap();
     engine
         .begin(
@@ -279,9 +278,9 @@ merge [unfold { _ => spin () } (), items [42]] |> take 1 |> collect |> sum
 
 #[test]
 fn peer_cutoff_finishes_an_already_started_release_callback() {
-    let mut keys = SlotMap::<SourceId, ()>::with_key();
-    let release_input = keys.insert(());
-    let peer = keys.insert(());
+    let mut sources = Sources::default();
+    let release_input = sources.external();
+    let peer = sources.external();
     let mut engine = Engine::standard().unwrap();
     engine
         .begin(

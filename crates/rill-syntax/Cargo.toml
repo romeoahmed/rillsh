@@ -11,7 +11,7 @@ chumsky.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-proptest.workspace = true
+proptest = { workspace = true, features = ["std"] }
 criterion.workspace = true
 
 [lints]
