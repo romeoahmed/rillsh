@@ -13,8 +13,7 @@ use crate::{Error, value::Value};
 use gc_arena::Collect;
 pub use pure::{apply, items};
 use std::collections::HashMap;
-pub use text::display_path;
-pub use text::native_path;
+pub use text::{display_path, native_path, path};
 
 pub fn request<'gc>(
     value: Value<'gc>,

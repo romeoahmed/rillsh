@@ -117,17 +117,28 @@ pub(super) fn apply<'gc>(
     }
 }
 
+pub(super) fn path_operand(value: Value<'_>) -> Result<&Path, Error> {
+    match value {
+        Value::String(text) => Ok(Path::new(gc_arena::Gc::as_ref(text))),
+        Value::Bytes(bytes) => Ok(Path::new(OsStr::from_bytes(&gc_arena::Gc::as_ref(bytes).0))),
+        Value::Path(path) => Ok(gc_arena::Gc::as_ref(path).as_path()),
+        _ => Err(Error::type_error("path requires String, Bytes, or Path")),
+    }
+}
+
 pub fn native_path(value: Value<'_>) -> Result<&Path, Error> {
-    let path = match value {
-        Value::String(value) => Path::new(gc_arena::Gc::as_ref(value)),
-        Value::Bytes(value) => Path::new(OsStr::from_bytes(&gc_arena::Gc::as_ref(value).0)),
-        Value::Path(value) => &gc_arena::Gc::as_ref(value).0,
-        _ => return Err(Error::type_error("path requires String, Bytes, or Path")),
-    };
-    if path.as_os_str().as_bytes().contains(&0) {
-        return Err(Error::new("TypeError", "path cannot contain NUL"));
+    let path = path_operand(value)?;
+    if !matches!(value, Value::Path(_)) && path.as_os_str().as_bytes().contains(&0) {
+        return Err(Error::type_error("path cannot contain NUL"));
     }
     Ok(path)
+}
+
+pub fn path<'gc>(mc: &Mutation<'gc>, value: Value<'gc>) -> Result<Value<'gc>, Error> {
+    match value {
+        Value::Path(_) => Ok(value),
+        _ => Value::path(mc, path_operand(value)?.to_owned()),
+    }
 }
 
 fn parse_number<'gc>(name: &str, text: &str) -> Result<Value<'gc>, Error> {

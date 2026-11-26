@@ -1,5 +1,5 @@
 //! Descriptor-relative source loading keeps imports stable across directory renames.
-use rustix::fs::{Mode, OFlags, open, openat};
+use rustix::fs::{CWD, Mode, OFlags, openat};
 use std::{
     fs::File,
     io::{self, Read},
@@ -32,14 +32,7 @@ impl Directory {
     /// # Errors
     /// Returns the OS error when the path cannot be opened as a directory.
     pub fn open(path: &Path) -> io::Result<Self> {
-        Ok(Self(
-            open(
-                path,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )?
-            .into(),
-        ))
+        Self::relative(CWD, path)
     }
 
     /// Open a child directory relative to this capability.

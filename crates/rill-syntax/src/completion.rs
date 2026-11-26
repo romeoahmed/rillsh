@@ -1,5 +1,6 @@
 //! Completion context uses the execution lexer and never evaluates an expression.
 use crate::token::{Kind, Span, lex};
+use std::fmt::Write;
 
 /// An identifier prefix or a chain of materialized field projections.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,12 +100,19 @@ pub fn path_source(bytes: &[u8], command: bool) -> String {
         source.push('"');
         return source;
     }
-    let bytes = bytes
-        .iter()
-        .map(u8::to_string)
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("{}(path (bytes [{bytes}]))", if command { "$" } else { "" })
+    let mut source = String::from(if command {
+        "$(path (bytes ["
+    } else {
+        "(path (bytes ["
+    });
+    for (index, byte) in bytes.iter().enumerate() {
+        if index != 0 {
+            source.push_str(", ");
+        }
+        let _ = write!(source, "{byte}");
+    }
+    source.push_str("]))");
+    source
 }
 
 /// Find a replaceable identifier at a UTF-8 cursor boundary.

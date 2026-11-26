@@ -1179,7 +1179,7 @@ impl<'gc> Vm<'gc> {
                     .collect::<Result<Vec<_>, _>>()?;
                 Value::bytes(mc, bytes)
             }
-            Intrinsic::Path => Value::path(mc, native::native_path(argument)?.to_path_buf())?,
+            Intrinsic::Path => native::path(mc, argument)?,
             Intrinsic::Attempt => {
                 self.attempt(argument, tail)?;
                 return Ok(());

@@ -8,23 +8,20 @@ use rill_system::plan::{Plan, Redirect, Stage};
 use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
 pub fn argument(stage: &mut Stage, value: Value<'_>, stage_index: usize) -> Result<(), Error> {
-    let bytes = super::native_path(value)
-        .map_err(|_| {
-            Error::type_error(format!(
-                "stage {stage_index} argv[{}] requires String, Bytes, or Path without NUL",
-                stage.argv.len()
-            ))
-        })?
-        .as_os_str()
-        .as_bytes();
-    if stage.argv.is_empty() && bytes.is_empty() {
+    let invalid = || {
+        Error::type_error(format!(
+            "stage {stage_index} argv[{}] requires String, Bytes, or Path without NUL",
+            stage.argv.len()
+        ))
+    };
+    let path = super::text::path_operand(value).map_err(|_| invalid())?;
+    let arg = CString::new(path.as_os_str().as_bytes()).map_err(|_| invalid())?;
+    if stage.argv.is_empty() && arg.as_bytes().is_empty() {
         return Err(Error::type_error(format!(
             "stage {stage_index} executable must not be empty"
         )));
     }
-    stage
-        .argv
-        .push(CString::new(bytes).map_err(|_| Error::type_error("command argument contains NUL"))?);
+    stage.argv.push(arg);
     Ok(())
 }
 pub fn redirect(

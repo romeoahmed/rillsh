@@ -44,7 +44,15 @@ pub struct Blob(pub bytes::Bytes, pub(crate) usize);
 /// Byte-preserving Unix path, validated to contain no NUL.
 #[derive(Collect)]
 #[collect(require_static)]
-pub struct NativePath(pub std::path::PathBuf);
+pub struct NativePath(pub(crate) std::path::PathBuf);
+
+impl NativePath {
+    /// Borrow the validated path with its original Unix spelling.
+    #[must_use]
+    pub fn as_path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
 
 /// Shared suffixes make recursive list matching independent of suffix length.
 #[derive(Clone, Copy, Collect)]
