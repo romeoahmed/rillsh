@@ -786,6 +786,21 @@ fn nul_records_preserve_bytes_across_chunks_and_enforce_limits() {
 }
 
 #[test]
+fn caught_runtime_errors_present_fields_in_declared_order() {
+    let mut engine = Engine::standard().unwrap();
+    run(
+        &mut engine,
+        r#"fn field_names e = e |> to_record |> entries |> map { [name, _] => name }
+        match attempt { () => 1 / 0 } of {
+          Result.Err {error: caught} => field_names caught == field_names (error "Sample" "explicit"),
+          _ => false
+        }"#,
+    )
+    .unwrap();
+    assert!(engine.inspect(|value| matches!(value, Value::Bool(true))));
+}
+
+#[test]
 fn rethrow_preserves_original_span_and_structured_details() {
     let mut engine = Engine::standard().unwrap();
     let error = run(

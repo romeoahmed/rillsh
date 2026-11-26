@@ -1764,6 +1764,18 @@ fn error_value<'gc>(
         [
             ("kind", Value::string(mc, error.kind.clone())),
             ("message", Value::string(mc, error.message.clone())),
+            ("span", span),
+            (
+                "notes",
+                operations::list(
+                    mc,
+                    error
+                        .notes
+                        .iter()
+                        .map(|note| Value::string(mc, note.clone()))
+                        .collect(),
+                ),
+            ),
             (
                 "exit_status",
                 error
@@ -1790,18 +1802,6 @@ fn error_value<'gc>(
                         })
                         .collect(),
                 )),
-            ),
-            ("span", span),
-            (
-                "notes",
-                operations::list(
-                    mc,
-                    error
-                        .notes
-                        .iter()
-                        .map(|note| Value::string(mc, note.clone()))
-                        .collect(),
-                ),
             ),
         ],
     )
