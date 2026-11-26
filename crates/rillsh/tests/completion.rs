@@ -29,24 +29,36 @@ fn native_filenames_complete_as_exactly_one_argument() {
         )
         .unwrap();
     }
+    std::os::unix::fs::symlink("missing", directory.path().join("file-dangling")).unwrap();
+    std::os::unix::fs::symlink(".", directory.path().join("file-directory")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rillsh"))
         .args(["--internal-complete", "path", "file"])
         .current_dir(directory.path())
         .output()
         .unwrap();
     assert!(output.status.success());
-    let paths: Vec<_> = output
+    let mut paths: Vec<_> = output
         .stdout
         .strip_suffix(&[0])
         .unwrap()
         .split(|byte| *byte == 0)
         .map(|record| {
-            assert_eq!(record[0], b'f');
+            assert_eq!(
+                record[0],
+                if record[1..].ends_with(b"/") {
+                    b'd'
+                } else {
+                    b'f'
+                }
+            );
             &record[1..]
         })
         .collect();
-    assert_eq!(paths.len(), names.len());
-    assert!(paths.iter().all(|path| names.contains(path)));
+    let mut expected = names;
+    expected.extend([b"file-dangling".as_slice(), b"file-directory/"]);
+    expected.sort_unstable();
+    paths.sort_unstable();
+    assert_eq!(paths, expected);
     for path in paths.into_iter().chain([b"file\xff".as_slice()]) {
         let source = format!(
             "^printf %s {}",

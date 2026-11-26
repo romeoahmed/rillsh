@@ -6,12 +6,9 @@ use rill_system::{
 };
 use std::{
     collections::BTreeMap,
-    ffi::{CString, OsString},
+    ffi::{CString, OsStr, OsString},
     io::{self, Write},
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::PermissionsExt,
-    },
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -163,14 +160,14 @@ pub fn worker(mut arguments: impl Iterator<Item = OsString>) -> io::Result<()> {
             .rposition(|byte| *byte == b'/')
             .map_or(0, |index| index + 1);
         let (directory, name) = bytes.split_at(split);
-        let path = PathBuf::from(OsString::from_vec(directory.into()));
+        let path = Path::new(OsStr::from_bytes(directory));
         scan(
             if directory.is_empty() {
                 Path::new(".")
             } else {
-                &path
+                path
             },
-            std::ffi::OsStr::from_bytes(name),
+            OsStr::from_bytes(name),
             directory,
             if executable {
                 Selection::CommandPath
@@ -215,20 +212,24 @@ fn scan(
         {
             continue;
         }
-        let Ok(metadata) = std::fs::metadata(entry.path()) else {
-            continue;
-        };
-        let kind = if metadata.is_dir() && selection != Selection::Executables {
-            b'd'
-        } else if selection != Selection::Paths
-            && metadata.is_file()
-            && metadata.permissions().mode() & 0o111 != 0
-        {
-            b'x'
-        } else if selection != Selection::Paths {
-            continue;
+        let kind = if selection == Selection::Paths {
+            let Ok(ty) = entry.file_type() else { continue };
+            if ty.is_dir() || (ty.is_symlink() && entry.path().is_dir()) {
+                b'd'
+            } else {
+                b'f'
+            }
         } else {
-            b'f'
+            let Ok(metadata) = entry.path().metadata() else {
+                continue;
+            };
+            if metadata.is_dir() && selection == Selection::CommandPath {
+                b'd'
+            } else if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
+                b'x'
+            } else {
+                continue;
+            }
         };
         let mut path = base.to_vec();
         path.extend(name.as_bytes());

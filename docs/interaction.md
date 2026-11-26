@@ -156,6 +156,7 @@ must not open a menu, replace newer text or move its cursor.
 A single candidate is accepted immediately. Completed arguments receive a trailing
 space at buffer end. Directory candidates keep the quoted prefix open so the next
 component remains in the same argument; complete a file or close the quote explicitly.
+Path completion includes dangling symlinks and follows links to directories for continuation.
 Native non-UTF-8 paths use complete Bytes/Path expressions instead. Candidate labels show
 escaped paths independently of the source inserted into the buffer.
 
