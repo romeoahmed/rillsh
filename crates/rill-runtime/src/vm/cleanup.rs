@@ -1,25 +1,24 @@
 //! Finalization is a traced continuation, so release callbacks can yield and fail safely.
-use super::{Frame, Vm, descriptor, error_value, nominal};
+use super::{Vm, descriptor, error_value, nominal};
 use crate::stream::producer::{Handle, Phase, Producer, Protocol, Reason};
-use crate::{
-    Error,
-    code::{Code, Instruction},
-    host,
-    modules::Key,
-    value::Value,
-};
+use crate::{Error, code::Instruction, host, value::Value};
 use gc_arena::{Collect, Gc, Mutation, RefLock};
 use rill_system::resources::SourceId;
-use std::{collections::HashSet, rc::Rc};
+use std::collections::HashSet;
 
 pub(super) const MIN_REGISTRY_SWEEP: usize = 256;
 
-#[derive(Clone, Copy, Collect)]
-#[collect(require_static)]
 pub enum After {
     Resume,
     Boundary,
-    Unwind,
+}
+
+enum Step<'gc> {
+    Continue,
+    ResumeCallback(super::callback::Handle<'gc>),
+    Call(u64, Value<'gc>, Value<'gc>),
+    Close(Vec<SourceId>),
+    Done,
 }
 
 #[derive(Collect)]
@@ -44,9 +43,8 @@ pub struct Finalizer<'gc> {
     raised: Option<Value<'gc>>,
     awaiting: bool,
     reason: Reason,
-    after: After,
     #[collect(require_static)]
-    error: Option<Error>,
+    outcome: Result<After, Error>,
 }
 impl<'gc> Vm<'gc> {
     pub(super) fn track_stream(&mut self, value: Value<'gc>) {
@@ -87,7 +85,7 @@ impl<'gc> Vm<'gc> {
                 Error::new("LimitExceeded", "resource scope identities exhausted")
             })?;
         self.next_scope.set(scope);
-        let option = self.modules()[&Key::Bundled("std:core")].field("Option")?;
+        let option = self.bundled("std:core")?.field("Option")?;
         let producer = Gc::new(
             mc,
             RefLock::new(Producer::new(protocol, self.owner(), scope, option)),
@@ -100,50 +98,20 @@ impl<'gc> Vm<'gc> {
         ))
     }
     pub(super) fn scoped_call(&mut self, owner: u64, function: Value<'gc>, argument: Value<'gc>) {
-        let mut frame =
-            self.continuation(vec![Instruction::Call { tail: false }, Instruction::Return]);
+        let mut frame = self.continuation(
+            [Instruction::Call { tail: false }, Instruction::Return],
+            false,
+        );
         frame.owner = owner;
         self.frames.push(frame);
         self.stack.extend([function, argument]);
-    }
-    pub(super) fn continuation(&self, instructions: Vec<Instruction>) -> Frame<'gc> {
-        let caller = self.frames.last().expect("continuation caller");
-        let span = caller.code.instructions[caller.ip - 1].1.clone();
-        Frame {
-            constants: caller.constants,
-            code: Rc::new(Code {
-                source: Rc::clone(&caller.code.source),
-                context: None,
-                constants: Vec::new(),
-                layouts: Vec::new(),
-                instructions: instructions
-                    .into_iter()
-                    .map(|instruction| (instruction, span.clone()))
-                    .collect(),
-            }),
-            ip: 0,
-            scopes: Vec::new(),
-            stack_base: self.stack.len(),
-            module: None,
-            exports: crate::value::Record::new(),
-            attempt: None,
-            plan_base: self.plans.len(),
-            resource_base: self.resources.len(),
-            stream_base: self.streams.len(),
-            producer_base: self.producers.len(),
-            stream: None,
-            work: None,
-            finalizer: None,
-            owner: self.owner(),
-        }
     }
     pub(super) fn start_cleanup(
         &mut self,
         producers: Vec<Handle<'gc>>,
         keys: Vec<SourceId>,
         reason: Reason,
-        after: After,
-        error: Option<Error>,
+        outcome: Result<After, Error>,
     ) {
         let mut actions = vec![Action::Close(keys)];
         actions.extend(producers.into_iter().rev().map(Action::Producer));
@@ -151,15 +119,14 @@ impl<'gc> Vm<'gc> {
         if !self.cancel_operations.is_empty() {
             actions.push(Action::Close(std::mem::take(&mut self.cancel_operations)));
         }
-        let mut frame = self.continuation(vec![Instruction::DriveCleanup, Instruction::Jump(0)]);
+        let mut frame = self.continuation([Instruction::DriveCleanup, Instruction::Jump(0)], false);
         frame.finalizer = Some(Finalizer {
             actions,
             reply: None,
             raised: self.raised.take(),
             awaiting: false,
             reason,
-            after,
-            error,
+            outcome,
         });
         self.frames.push(frame);
     }
@@ -175,7 +142,7 @@ impl<'gc> Vm<'gc> {
             return false;
         }
         self.frames.last_mut().expect("boundary frame").ip -= 1;
-        self.start_cleanup(producers, Vec::new(), Reason::Closed, After::Boundary, None);
+        self.start_cleanup(producers, Vec::new(), Reason::Closed, Ok(After::Boundary));
         true
     }
     pub(super) fn drive_cleanup(
@@ -197,16 +164,11 @@ impl<'gc> Vm<'gc> {
         let result = self.cleanup_action(mc, &mut cleanup);
         self.frames.last_mut().expect("cleanup frame").finalizer = Some(cleanup);
         match result? {
-            Some(crate::stream::Step::Callback(handle, invocation)) => {
-                self.callback(mc, handle, invocation, fuel)?;
-            }
-            Some(crate::stream::Step::ScopedCall(owner, function, argument)) => {
-                self.scoped_call(owner, function, argument);
-            }
-            Some(crate::stream::Step::Host(request)) => self.suspend(request),
-            Some(crate::stream::Step::Done(_)) => return self.finish_cleanup(mc),
-            None => {}
-            _ => unreachable!("cleanup only calls, suspends or completes"),
+            Step::Continue => {}
+            Step::ResumeCallback(handle) => self.callback(mc, handle, None, fuel)?,
+            Step::Call(owner, function, argument) => self.scoped_call(owner, function, argument),
+            Step::Close(keys) => self.suspend(host::Request::Close(keys)),
+            Step::Done => return self.finish_cleanup(mc),
         }
         Ok(())
     }
@@ -214,17 +176,16 @@ impl<'gc> Vm<'gc> {
         &self,
         mc: &Mutation<'gc>,
         cleanup: &mut Finalizer<'gc>,
-    ) -> Result<Option<crate::stream::Step<'gc>>, Error> {
-        use crate::stream::Step;
+    ) -> Result<Step<'gc>, Error> {
         let Some(action) = cleanup.actions.pop() else {
-            return Ok(Some(Step::Done(Value::Unit)));
+            return Ok(Step::Done);
         };
         match action {
             Action::Callback(handle) => return Ok(cleanup.callback(mc, handle)),
             Action::CallbackDone(handle) => cleanup.callback_done(mc, handle)?,
             Action::Producer(producer) => {
                 if !active(producer) {
-                    return Ok(None);
+                    return Ok(Step::Continue);
                 }
                 let mut state = producer.borrow_mut(mc);
                 let scope = state.scope;
@@ -237,13 +198,13 @@ impl<'gc> Vm<'gc> {
                         .actions
                         .extend([Action::CheckUnit, Action::SecondCall(scope, reason)]);
                     cleanup.awaiting = true;
-                    return Ok(Some(Step::ScopedCall(scope, release, value)));
+                    return Ok(Step::Call(scope, release, value));
                 }
             }
             Action::SecondCall(scope, reason) => {
                 let function = cleanup.reply.take().expect("curried release");
                 cleanup.awaiting = true;
-                return Ok(Some(Step::ScopedCall(scope, function, reason)));
+                return Ok(Step::Call(scope, function, reason));
             }
             Action::CheckUnit => {
                 if !matches!(cleanup.reply.take(), Some(Value::Unit)) {
@@ -280,17 +241,17 @@ impl<'gc> Vm<'gc> {
             Action::Close(keys) if !keys.is_empty() => {
                 cleanup.actions.push(Action::Discard);
                 cleanup.awaiting = true;
-                return Ok(Some(Step::Host(host::Request::Close(keys))));
+                return Ok(Step::Close(keys));
             }
             Action::Discard => {
                 cleanup.reply.take();
             }
             Action::Close(_) => {}
         }
-        Ok(None)
+        Ok(Step::Continue)
     }
     fn close_reason(&self, mc: &Mutation<'gc>, reason: &Reason) -> Result<Value<'gc>, Error> {
-        let namespace = self.modules()[&Key::Bundled("std:seq")].field("CloseReason")?;
+        let namespace = self.bundled("std:seq")?.field("CloseReason")?;
         Ok(match reason {
             Reason::Exhausted => namespace.field("Exhausted")?,
             Reason::Closed => namespace.field("Closed")?,
@@ -307,19 +268,22 @@ impl<'gc> Vm<'gc> {
         let frame = self.frames.pop().expect("cleanup frame");
         self.stack.truncate(frame.stack_base);
         let cleanup = frame.finalizer.expect("finalizer");
-        if let Some(error) = cleanup.error {
-            self.raised = cleanup.raised;
-            return self.fail(mc, error);
-        }
-        match cleanup.after {
-            After::Resume => self.stack.push(Value::Unit),
-            After::Boundary => {}
-            After::Unwind => unreachable!("unwind retains its error"),
+        match cleanup.outcome {
+            Ok(After::Resume) => self.stack.push(Value::Unit),
+            Ok(After::Boundary) => {}
+            Err(error) => {
+                self.raised = cleanup.raised;
+                return self.fail(mc, error);
+            }
         }
         Ok(())
     }
-    pub(super) fn defer_error(&mut self, mc: &Mutation<'gc>, error: Error) -> bool {
-        let checkpoint = self.error_checkpoint().unwrap_or(0);
+    fn defer_error(
+        &mut self,
+        mc: &Mutation<'gc>,
+        checkpoint: usize,
+        error: Error,
+    ) -> Result<(), Error> {
         self.discard_callbacks(mc, self.callbacks(checkpoint));
         if self
             .frames
@@ -344,26 +308,24 @@ impl<'gc> Vm<'gc> {
             ) {
                 cleanup.actions.pop();
             }
-            if cleanup.error.as_ref().is_some_and(Error::is_exit) {
-                cleanup.error = None;
-                cleanup.raised = None;
-            }
             if !self.cancel_operations.is_empty() {
                 cleanup
                     .actions
                     .push(Action::Close(std::mem::take(&mut self.cancel_operations)));
             }
             let raised = self.raised.take();
-            if let Some(primary) = &mut cleanup.error {
+            if let Err(primary) = &mut cleanup.outcome
+                && !primary.is_exit()
+            {
                 primary.attach(error);
             } else {
-                cleanup.error = Some(error);
+                cleanup.outcome = Err(error);
                 cleanup.raised = raised;
             }
-            return true;
+            return Ok(());
         }
         let Some(frame) = self.frames.get(checkpoint) else {
-            return false;
+            return Err(error);
         };
         let (base, producer_base) = (frame.resource_base, frame.producer_base);
         let mut keys = Vec::new();
@@ -384,7 +346,7 @@ impl<'gc> Vm<'gc> {
             && self.pending_callbacks.is_empty()
             && self.cancel_operations.is_empty()
         {
-            return false;
+            return Err(error);
         }
         let reason = if error.is_cancelled() {
             Reason::Cancelled
@@ -393,27 +355,31 @@ impl<'gc> Vm<'gc> {
         } else {
             Reason::Failed(error.clone())
         };
-        self.start_cleanup(producers, keys, reason, After::Unwind, Some(error));
-        true
+        self.start_cleanup(producers, keys, reason, Err(error));
+        Ok(())
     }
-    pub(super) fn error_checkpoint(&self) -> Option<usize> {
-        let finalizer = self
-            .frames
+    fn error_checkpoint(&self) -> Option<usize> {
+        // During shutdown only attempts inside an active release can catch a failure.
+        let base = if self.aborting {
+            self.frames
+                .iter()
+                .rposition(|frame| frame.finalizer.is_some())?
+        } else {
+            0
+        };
+        self.frames[base..]
             .iter()
-            .rposition(|frame| frame.finalizer.is_some());
-        self.frames
-            .iter()
-            .enumerate()
-            .rfind(|(index, frame)| {
-                frame.finalizer.is_some()
-                    || (frame.attempt.is_some()
-                        && (!self.aborting || finalizer.is_some_and(|base| *index > base)))
-            })
-            .map(|(index, _)| index)
+            .rposition(|frame| frame.finalizer.is_some() || frame.attempt.is_some())
+            .map(|index| base + index)
     }
     pub fn fail(&mut self, mc: &Mutation<'gc>, error: Error) -> Result<(), Error> {
         self.aborting |= error.is_cancelled() || error.is_exit();
-        if self.defer_error(mc, error.clone()) || self.catch_error(mc, &error) {
+        let checkpoint = self.error_checkpoint();
+        let Err(error) = self.defer_error(mc, checkpoint.unwrap_or(0), error) else {
+            return Ok(());
+        };
+        if let Some(index) = checkpoint {
+            self.catch_error(mc, index, &error);
             return Ok(());
         }
         self.abort();
@@ -434,16 +400,15 @@ impl<'gc> Vm<'gc> {
             .iter_mut()
             .find_map(|frame| frame.finalizer.as_mut())
         {
-            if cleanup.error.is_none()
-                || (cancelled && !cleanup.error.as_ref().is_some_and(Error::is_cancelled))
-            {
-                let mut error = error;
-                if let Some(previous) = cleanup.error.take() {
-                    error.attach(previous);
+            match &mut cleanup.outcome {
+                Ok(_) => cleanup.outcome = Err(error),
+                Err(primary) if cancelled && !primary.is_cancelled() => {
+                    let previous = std::mem::replace(primary, error);
+                    primary.attach(previous);
                 }
-                cleanup.error = Some(error);
-                cleanup.raised = None;
+                Err(_) => return Ok(()),
             }
+            cleanup.raised = None;
             return Ok(());
         }
         let callbacks: Vec<_> = self
@@ -483,7 +448,7 @@ impl<'gc> Vm<'gc> {
                 frame
                     .finalizer
                     .as_ref()
-                    .and_then(|cleanup| cleanup.error.clone())
+                    .and_then(|cleanup| cleanup.outcome.as_ref().err().cloned())
             })
             .filter(|error| !error.is_exit() && !error.is_cancelled())
     }
@@ -526,11 +491,7 @@ fn compact<'a, T: Copy>(
 }
 
 impl<'gc> Finalizer<'gc> {
-    fn callback(
-        &mut self,
-        mc: &Mutation<'gc>,
-        handle: super::callback::Handle<'gc>,
-    ) -> Option<crate::stream::Step<'gc>> {
+    fn callback(&mut self, mc: &Mutation<'gc>, handle: super::callback::Handle<'gc>) -> Step<'gc> {
         let mut state = handle.borrow_mut(mc);
         if !state.closing {
             state.closing = true;
@@ -545,9 +506,10 @@ impl<'gc> Finalizer<'gc> {
         self.actions.push(Action::CallbackDone(handle));
         if state.vm.is_some() {
             self.awaiting = true;
-            return Some(crate::stream::Step::Callback(handle, None));
+            Step::ResumeCallback(handle)
+        } else {
+            Step::Continue
         }
-        None
     }
     fn callback_done(
         &mut self,

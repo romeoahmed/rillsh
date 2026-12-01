@@ -194,7 +194,9 @@ while the `fg` caller keeps its original lexical environment. A nominal-name con
 at publication raises an error. Earlier effects remain visible.
 
 `bg` requires an external process job. `wait` cannot drive a suspended language
-continuation. A purely in-process evaluation can be stopped and resumed through its
+continuation. When a stage stops during a process wait, the shell stops the rest of
+the pipeline before reporting the stop. This also applies to waits inside `merge`.
+A purely in-process evaluation can be stopped and resumed through its
 handle even though it has no process group. A completed external job can be checked
 with `fg` without a terminal handoff. An evaluation cannot `fg`, `wait` or `cancel`
 itself or its attached jobs. Separately started jobs remain controllable. In a script,

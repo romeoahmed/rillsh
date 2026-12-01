@@ -90,61 +90,88 @@ fn bare_command_arguments_keep_expression_punctuation_as_data() {
         valid(&mut parser, source);
     }
 }
-fn shape(tree: &Tree) -> Vec<(String, std::ops::Range<usize>, bool)> {
+fn shape(tree: &Tree) -> Vec<(&str, u32, tree_sitter::Range, bool)> {
     let mut result = Vec::new();
     let mut nodes = vec![tree.root_node()];
     while let Some(node) = nodes.pop() {
-        result.push((node.kind().to_owned(), node.byte_range(), node.is_missing()));
+        result.push((
+            node.kind(),
+            node.child_count(),
+            node.range(),
+            node.is_missing(),
+        ));
         for index in (0..node.child_count()).rev() {
             nodes.push(node.child(index).unwrap());
         }
     }
     result
 }
+
+fn end_point(prefix: &str) -> Point {
+    let mut lines = prefix.rsplit('\n');
+    let column = lines.next().unwrap().len();
+    Point::new(lines.count(), column)
+}
+
+fn assert_reparse(before: &str, range: std::ops::Range<usize>, replacement: &str) {
+    let mut parser = parser();
+    let mut previous = parser.parse(before, None).unwrap();
+    let mut after = before.to_owned();
+    let (start, old_end) = (range.start, range.end);
+    after.replace_range(range, replacement);
+    let new_end = start + replacement.len();
+    previous.edit(&InputEdit {
+        start_byte: start,
+        old_end_byte: old_end,
+        new_end_byte: new_end,
+        start_position: end_point(&before[..start]),
+        old_end_position: end_point(&before[..old_end]),
+        new_end_position: end_point(&after[..new_end]),
+    });
+    let incremental = parser.parse(&after, Some(&previous)).unwrap();
+    let fresh = parser.parse(&after, None).unwrap();
+    assert_eq!(shape(&incremental), shape(&fresh), "{after}");
+}
+
 #[test]
 fn incremental_edits_match_fresh_parse_including_ranges() {
-    let mut parser = parser();
-    for (before, start, old_end, replacement) in [
-        ("f x", 1, 2, "\n"),
-        ("(f x)", 2, 3, "\n"),
-        ("plan { ^printf hi }", 15, 17, "$name"),
-        ("{x => x}", 6, 7, "x\n x"),
-        ("let value = [1, 2]", 16, 17, ""),
+    for (before, range, replacement) in [
+        ("f x", 1..2, "\n"),
+        ("(f x)", 2..3, "\n"),
+        ("plan { ^printf hi }", 15..17, "$name"),
+        ("{x => x}", 6..7, "x\n x"),
+        ("let value = [1, 2]", 16..17, ""),
     ] {
-        let mut previous = parser.parse(before, None).unwrap();
-        let mut after = before.to_owned();
-        after.replace_range(start..old_end, replacement);
-        let mut new_end = Point::new(0, start);
-        for byte in replacement.bytes() {
-            if byte == b'\n' {
-                new_end.row += 1;
-                new_end.column = 0;
-            } else {
-                new_end.column += 1;
-            }
-        }
-        previous.edit(&InputEdit {
-            start_byte: start,
-            old_end_byte: old_end,
-            new_end_byte: start + replacement.len(),
-            start_position: Point::new(0, start),
-            old_end_position: Point::new(0, old_end),
-            new_end_position: new_end,
-        });
-        let incremental = parser.parse(&after, Some(&previous)).unwrap();
-        let fresh = parser.parse(&after, None).unwrap();
-        assert_eq!(shape(&incremental), shape(&fresh), "{after}");
+        assert_reparse(before, range, replacement);
     }
 }
-#[test]
-fn queries_compile_against_the_generated_language() {
-    let language = tree_sitter_rill::LANGUAGE.into();
-    for source in [
-        tree_sitter_rill::HIGHLIGHTS_QUERY,
-        tree_sitter_rill::LOCALS_QUERY,
-    ] {
-        Query::new(&language, source).unwrap();
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_failure_persistence(
+        proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions")
+    ))]
+    #[test]
+    fn incremental_edits_across_tokens_and_lines(
+        start: proptest::sample::Index,
+        end: proptest::sample::Index,
+        replacement in "[a-z界\n $(){}'|]{0,12}",
+    ) {
+        let source = "let value = '界'\nplan { ^echo $(value) | ^cat }";
+        let boundaries: Vec<_> = source.char_indices().map(|(i, _)| i)
+            .chain([source.len()]).collect();
+        let start = boundaries[start.index(boundaries.len())];
+        let end = boundaries[end.index(boundaries.len())];
+        assert_reparse(source, start.min(end)..start.max(end), &replacement);
     }
+}
+
+#[test]
+fn highlight_query_compiles_against_the_generated_language() {
+    Query::new(
+        &tree_sitter_rill::LANGUAGE.into(),
+        tree_sitter_rill::HIGHLIGHTS_QUERY,
+    )
+    .unwrap();
 }
 
 #[test]

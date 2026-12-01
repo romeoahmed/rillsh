@@ -1,8 +1,9 @@
 //! Gated process-group launch and single-owner child observation.
 use crate::{plan::Plan, sys, sys::readiness};
+use bytes::Buf;
 use rustix::{
     fs::{Mode, OFlags, open},
-    io::{Errno, fcntl_dupfd_cloexec, read, write},
+    io::{Errno, read, retry_on_intr, write},
     process::{
         Pid, Signal, WaitId, WaitIdOptions, WaitOptions, WaitStatus, kill_process_group, waitid,
         waitpid,
@@ -13,10 +14,11 @@ use std::{
     ffi::CString,
     io::{self, IsTerminal},
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+        fd::{AsFd, AsRawFd, OwnedFd},
         unix::ffi::OsStrExt,
     },
     path::Path,
+    task::{Context, Poll, ready},
 };
 use tokio::{
     io::{Interest, unix::AsyncFd},
@@ -35,10 +37,10 @@ impl Snapshot {
     /// Returns the OS error without changing the current capability.
     pub fn set_cwd(&mut self, path: &Path) -> io::Result<()> {
         let directory = crate::source::Directory::relative(&self.cwd, path)?;
-        let destination = cstring(directory.path()?.as_os_str().as_bytes())?;
+        let destination = CString::new(directory.path()?.as_os_str().as_bytes())?;
         let previous = crate::source::directory_path(&self.cwd)
             .ok()
-            .map(|path| cstring(path.as_os_str().as_bytes()))
+            .map(|path| CString::new(path.as_os_str().as_bytes()))
             .transpose()?;
         self.cwd = directory.into_fd();
         self.environment.insert(c"PWD".into(), destination);
@@ -55,23 +57,19 @@ impl Snapshot {
     /// # Errors
     /// Reports an inaccessible directory or invalid environment data.
     pub fn current() -> io::Result<Self> {
-        let cwd = open(
-            ".",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
+        let cwd = crate::source::Directory::open(Path::new("."))?.into_fd();
         let mut environment = BTreeMap::new();
         for (name, value) in std::env::vars_os() {
             let name = name.as_bytes();
             if !name.is_empty() && !name.contains(&b'=') {
                 environment
-                    .entry(cstring(name)?)
-                    .or_insert(cstring(value.as_bytes())?);
+                    .entry(CString::new(name)?)
+                    .or_insert(CString::new(value.as_bytes())?);
             }
         }
         match crate::source::directory_path(&cwd) {
             Ok(path) => {
-                environment.insert(c"PWD".into(), cstring(path.as_os_str().as_bytes())?);
+                environment.insert(c"PWD".into(), CString::new(path.as_os_str().as_bytes())?);
             }
             Err(_) => {
                 environment.remove(c"PWD");
@@ -86,9 +84,9 @@ pub enum Termination {
     Exited(i32),
     Signaled(i32),
 }
+/// The two outcomes that allow a job wait to return.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State {
-    Running,
+pub enum WaitOutcome {
     Stopped,
     Finished,
 }
@@ -183,27 +181,33 @@ impl Job {
                 "launch needs a nonempty plan and absolute helper path",
             ));
         }
-        let launcher = cstring(launcher.as_os_str().as_bytes())?;
-        let pipes = (1..plan.stages.len())
-            .map(|_| crate::sys::pipe())
-            .collect::<Result<Vec<_>, _>>()?;
-        let output = matches!(
+        let launcher = CString::new(launcher.as_os_str().as_bytes())?;
+        let capture_stdout = matches!(
             mode,
             LaunchMode::Capture
                 | LaunchMode::Stream
                 | LaunchMode::Through
                 | LaunchMode::Output { .. }
-        )
-        .then(crate::sys::pipe)
-        .transpose()?;
-        let errors = (mode == LaunchMode::Capture
+        );
+        let stderr = if mode == LaunchMode::Capture
             || (matches!(mode, LaunchMode::Stream | LaunchMode::Through)
-                && std::io::stderr().is_terminal()))
-        .then(crate::sys::pipe)
-        .transpose()?;
-        let input_pipe = matches!(mode, LaunchMode::Through | LaunchMode::Output { .. })
-            .then(crate::sys::pipe)
-            .transpose()?;
+                && std::io::stderr().is_terminal())
+        {
+            let (read, write) = sys::pipe()?;
+            self.stderr = Some(readiness(read)?);
+            write
+        } else if mode == (LaunchMode::Output { stderr: false }) {
+            std::io::stdout().as_fd().try_clone_to_owned()?
+        } else {
+            std::io::stderr().as_fd().try_clone_to_owned()?
+        };
+        let (mut upstream, input_writer) =
+            matches!(mode, LaunchMode::Through | LaunchMode::Output { .. })
+                .then(crate::sys::pipe)
+                .transpose()?
+                .unzip();
+        self.stdin = input_writer.map(readiness).transpose()?;
+        let cwd = snapshot.cwd.try_clone()?;
         for (index, stage) in plan.stages.iter().enumerate() {
             if stage.argv.is_empty() {
                 return Err(io::Error::new(
@@ -211,47 +215,38 @@ impl Job {
                     "empty stage argv",
                 ));
             }
-            let cwd = duplicate(snapshot.cwd.as_fd())?;
-            let input = if index == 0
-                && let Some((read, _)) = &input_pipe
-            {
-                duplicate(read.as_fd())?
-            } else if index == 0 && mode != LaunchMode::Foreground {
-                open("/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?
-            } else if index == 0 {
-                duplicate(std::io::stdin().as_fd())?
+            let stdin = if let Some(read) = upstream.take() {
+                read
+            } else if mode == LaunchMode::Foreground {
+                std::io::stdin().as_fd().try_clone_to_owned()?
             } else {
-                duplicate(pipes[index - 1].0.as_fd())?
+                open("/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?
             };
             let stdout = if index + 1 < plan.stages.len() {
-                duplicate(pipes[index].1.as_fd())?
-            } else if let Some((_, write)) = &output {
-                duplicate(write.as_fd())?
+                let (read, write) = sys::pipe()?;
+                upstream = Some(read);
+                write
+            } else if capture_stdout {
+                let (read, write) = sys::pipe()?;
+                self.stdout = Some(readiness(read)?);
+                write
             } else {
-                duplicate(std::io::stdout().as_fd())?
+                std::io::stdout().as_fd().try_clone_to_owned()?
             };
-            let stderr = if let Some((_, write)) = &errors {
-                duplicate(write.as_fd())?
-            } else if mode == (LaunchMode::Output { stderr: false }) {
-                duplicate(std::io::stdout().as_fd())?
-            } else {
-                duplicate(std::io::stderr().as_fd())?
-            };
-            let streams = [input, stdout, stderr];
             let environment = environment(snapshot, stage)?;
             let mut argv = vec![
                 launcher.clone(),
-                cstring(b"--internal-exec")?,
-                cstring(gate.as_raw_fd().to_string().as_bytes())?,
-                cstring(status.as_raw_fd().to_string().as_bytes())?,
-                cstring(cwd.as_raw_fd().to_string().as_bytes())?,
-                cstring(index.to_string().as_bytes())?,
+                c"--internal-exec".into(),
+                CString::new(gate.as_raw_fd().to_string())?,
+                CString::new(status.as_raw_fd().to_string())?,
+                CString::new(cwd.as_raw_fd().to_string())?,
+                CString::new(index.to_string())?,
             ];
-            argv.extend(crate::helper::setup::arguments(stage)?);
+            crate::helper::setup::append_arguments(&mut argv, stage)?;
             let duplicates = [
-                (streams[0].as_fd(), 0),
-                (streams[1].as_fd(), 1),
-                (streams[2].as_fd(), 2),
+                (stdin.as_fd(), 0),
+                (stdout.as_fd(), 1),
+                (stderr.as_fd(), 2),
                 (gate.as_fd(), gate.as_raw_fd()),
                 (status.as_fd(), status.as_raw_fd()),
                 (cwd.as_fd(), cwd.as_raw_fd()),
@@ -260,9 +255,6 @@ impl Job {
             self.group.get_or_insert(pid);
             self.children.push((pid, None, false));
         }
-        self.stdin = input_pipe.map(|(_, write)| readiness(write)).transpose()?;
-        self.stdout = output.map(|(read, _)| readiness(read)).transpose()?;
-        self.stderr = errors.map(|(read, _)| readiness(read)).transpose()?;
         Ok(())
     }
     #[must_use]
@@ -284,15 +276,15 @@ impl Job {
             let release = vec![1; self.children.len()];
             while self.gate_written < release.len() {
                 let remaining = &release[self.gate_written..];
-                match gate
-                    .async_io(Interest::WRITABLE, |fd| Ok(write(fd, remaining)?))
-                    .await
-                {
-                    Ok(0) => return Err(io::Error::other("launch gate closed")),
-                    Ok(count) => self.gate_written += count,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(error) => return Err(error),
+                let count = gate
+                    .async_io(Interest::WRITABLE, |fd| {
+                        Ok(retry_on_intr(|| write(fd, remaining))?)
+                    })
+                    .await?;
+                if count == 0 {
+                    return Err(io::Error::other("launch gate closed"));
                 }
+                self.gate_written += count;
             }
         }
         self.gate.take();
@@ -314,14 +306,13 @@ impl Job {
         self.status_bytes.extend(chunk);
         let (records, remainder) = self.status_bytes.as_chunks::<8>();
         for record in records {
-            let stage = i32::from_le_bytes(record[..4].try_into().map_err(io::Error::other)?);
-            let code = i32::from_le_bytes(record[4..].try_into().map_err(io::Error::other)?);
-            let ready = usize::try_from(stage)
-                .ok()
-                .and_then(|i| self.ready.get_mut(i))
-                .ok_or_else(|| io::Error::other("invalid launch stage index"))?;
+            let mut record = record.as_slice();
+            let invalid_stage = || io::Error::other("invalid launch stage index");
+            let stage = usize::try_from(record.get_i32_le()).map_err(|_| invalid_stage())?;
+            let code = record.get_i32_le();
+            let ready = self.ready.get_mut(stage).ok_or_else(invalid_stage)?;
             if code != 0 {
-                self.failed[usize::try_from(stage).map_err(io::Error::other)?] = true;
+                self.failed[stage] = true;
                 let error = io::Error::from_raw_os_error(code);
                 return Err(io::Error::new(
                     error.kind(),
@@ -343,11 +334,10 @@ impl Job {
             // precise OS error before exiting, and readiness notifications may race.
             match read_available(self.status.as_ref().expect("launch status channel")) {
                 Ok(chunk) => return Ok(chunk),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error),
             }
-            if self.poll()? == State::Stopped {
+            if self.try_wait()? == Some(WaitOutcome::Stopped) {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
                     "launch setup stopped",
@@ -357,13 +347,12 @@ impl Job {
                 .children
                 .iter()
                 .zip(&self.ready)
-                .any(|((_, exit, _), ready)| exit.is_some() && !ready)
+                .any(|((_, termination, _), ready)| termination.is_some() && !ready)
             {
                 // A helper can write and exit between the first read and poll.
                 // Once its exit is observed, any preceding error record is readable.
                 match read_available(self.status.as_ref().expect("launch status channel")) {
                     Ok(chunk) => return Ok(chunk),
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         return Err(io::Error::other("launch helper exited before readiness"));
                     }
@@ -372,17 +361,15 @@ impl Job {
             }
             tokio::select! {
                 chunk = read_chunk(self.status.as_ref().expect("launch status channel")) => return chunk,
-                event = self.events.recv() => {
-                    event.ok_or_else(|| io::Error::other("child signal service closed"))?;
-                }
+                _ = self.events.recv() => {}
             }
         }
     }
-    /// Observe child state without blocking. A single signal may cover several changes.
+    /// Observe child state without blocking. Returns `None` while the pipeline is running.
     ///
     /// # Errors
     /// Reports unexpected child observation errors.
-    pub fn poll(&mut self) -> io::Result<State> {
+    pub fn try_wait(&mut self) -> io::Result<Option<WaitOutcome>> {
         for (pid, termination, stopped) in &mut self.children {
             if termination.is_some() {
                 continue;
@@ -391,57 +378,64 @@ impl Job {
                 observe_leader(*pid, termination, stopped)?;
                 continue;
             }
-            loop {
-                match waitpid(
-                    Some(*pid),
-                    WaitOptions::NOHANG | WaitOptions::UNTRACED | WaitOptions::CONTINUED,
-                ) {
-                    Ok(Some((_, status))) => observe(status, termination, stopped),
-                    Ok(None) => break,
-                    Err(Errno::INTR) => {}
-                    Err(error) => return Err(error.into()),
-                }
-                if termination.is_some() {
-                    break;
-                }
+            let options = WaitOptions::NOHANG | WaitOptions::UNTRACED | WaitOptions::CONTINUED;
+            while termination.is_none()
+                && let Some((_, status)) = retry_on_intr(|| waitpid(Some(*pid), options))?
+            {
+                observe(status, termination, stopped);
             }
         }
-        if self.children.iter().all(|(_, done, _)| done.is_some()) {
-            Ok(State::Finished)
+        if self
+            .children
+            .iter()
+            .all(|(_, termination, _)| termination.is_some())
+        {
+            Ok(Some(WaitOutcome::Finished))
         } else if self
             .children
             .iter()
-            .all(|(_, done, stopped)| done.is_some() || *stopped)
+            .all(|(_, termination, stopped)| termination.is_some() || *stopped)
         {
-            Ok(State::Stopped)
+            Ok(Some(WaitOutcome::Stopped))
         } else {
-            Ok(State::Running)
+            Ok(None)
         }
     }
     /// Wait for completion or a job-control stop without blocking the runtime thread.
     ///
     /// # Errors
-    /// Reports child observation or closed signal service errors.
-    pub async fn wait(&mut self) -> io::Result<State> {
+    /// Reports signaling or child observation errors.
+    pub async fn wait(&mut self) -> io::Result<WaitOutcome> {
+        std::future::poll_fn(|cx| self.poll_wait(cx)).await
+    }
+
+    /// Poll the same wait from a coordinator multiplexing several job handles.
+    /// A stop in any live stage freezes the whole group before reporting it stopped.
+    ///
+    /// # Errors
+    /// Reports signaling or child observation errors.
+    pub fn poll_wait(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<WaitOutcome>> {
         loop {
-            let state = self.poll()?;
-            if state != State::Running {
-                return Ok(state);
+            if let Some(state) = self.try_wait()? {
+                return Poll::Ready(Ok(state));
             }
-            // One stopped stage is enough to freeze the whole owned pipeline,
-            // including peers that ignore terminal-generated SIGTSTP.
             if self
                 .children
                 .iter()
-                .any(|(_, done, stopped)| done.is_none() && *stopped)
+                .any(|(_, termination, stopped)| termination.is_none() && *stopped)
             {
                 self.signal(Signal::STOP)?;
             }
-            self.events
-                .recv()
-                .await
-                .ok_or_else(|| io::Error::other("child signal service closed"))?;
+            let _ = ready!(self.events.poll_recv(cx));
         }
+    }
+    /// Stop the process group and observe its stop or completion.
+    ///
+    /// # Errors
+    /// Reports signaling or child-observation failures.
+    pub async fn suspend(&mut self) -> io::Result<WaitOutcome> {
+        self.signal(Signal::STOP)?;
+        self.wait().await
     }
     /// Send a group signal to the retained job.
     ///
@@ -473,15 +467,15 @@ impl Job {
     /// # Errors
     /// Reports signaling or reaping failure.
     pub async fn cancel(&mut self) -> io::Result<()> {
-        let running = self.poll()? != State::Finished;
-        if running && !self.failed.iter().all(|failed| *failed) {
+        let has_live_stages = self.try_wait()? != Some(WaitOutcome::Finished);
+        if has_live_stages && !self.failed.iter().all(|failed| *failed) {
             // An exiting Darwin process can briefly reject signals before waitid
             // exposes its exit. Observe completion through the grace period.
             let _ = self.cleanup_signal(Signal::TERM);
             if self
                 .children
                 .iter()
-                .any(|(_, done, stopped)| done.is_none() && *stopped)
+                .any(|(_, termination, stopped)| termination.is_none() && *stopped)
             {
                 let _ = self.signal(Signal::CONT);
             }
@@ -491,11 +485,9 @@ impl Job {
         let deadline = tokio::time::sleep(std::time::Duration::from_secs(1));
         tokio::pin!(deadline);
         let mut escalated = false;
-        while self.poll()? != State::Finished {
+        while self.try_wait()? != Some(WaitOutcome::Finished) {
             tokio::select! {
-                event = self.events.recv() => {
-                    event.ok_or_else(|| io::Error::other("child signal service closed"))?;
-                }
+                _ = self.events.recv() => {}
                 () = &mut deadline, if !escalated => {
                     self.signal_live(Signal::KILL)?;
                     escalated = true;
@@ -508,7 +500,7 @@ impl Job {
         if let Err(error) = self.cleanup_signal(signal) {
             // Darwin can report EPERM when only an exiting, unreaped leader remains.
             // Recheck ownership state rather than hiding a failure for a live group.
-            if self.poll()? != State::Finished {
+            if self.try_wait()? != Some(WaitOutcome::Finished) {
                 return Err(error);
             }
         }
@@ -517,9 +509,9 @@ impl Job {
     fn cleanup_signal(&mut self, signal: Signal) -> io::Result<()> {
         self.signal(signal)?;
         self.cleanup_signals.extend(
-            self.children
-                .iter()
-                .filter_map(|(pid, done, _)| done.is_none().then_some((*pid, signal))),
+            self.children.iter().filter_map(|(pid, termination, _)| {
+                termination.is_none().then_some((*pid, signal))
+            }),
         );
         Ok(())
     }
@@ -535,35 +527,31 @@ impl Job {
     /// # Errors
     /// Rejects premature reaping and reports wait errors.
     pub fn reap(&mut self) -> io::Result<()> {
-        if self.children.iter().any(|(_, status, _)| status.is_none()) {
+        if self
+            .children
+            .iter()
+            .any(|(_, termination, _)| termination.is_none())
+        {
             return Err(io::Error::other("job still has live stages"));
         }
         if let Some(group) = self.group {
-            loop {
-                match waitpid(Some(group), WaitOptions::NOHANG) {
-                    Ok(Some(_)) => {
-                        self.group = None;
-                        break;
-                    }
-                    Err(Errno::INTR) => {}
-                    Ok(None) => return Err(io::Error::other("group leader is not ready to reap")),
-                    Err(error) => return Err(error.into()),
-                }
-            }
+            retry_on_intr(|| waitpid(Some(group), WaitOptions::NOHANG))?
+                .ok_or_else(|| io::Error::other("group leader is not ready to reap"))?;
+            self.group = None;
         }
         Ok(())
     }
     /// Whether an observed stage terminated from the terminal's interrupt signal.
     #[must_use]
     pub fn interrupted(&self) -> bool {
-        self.children.iter().any(|(_, status, _)| {
-            matches!(status, Some(Termination::Signaled(signal)) if *signal == Signal::INT.as_raw())
+        self.children.iter().any(|(_, termination, _)| {
+            matches!(termination, Some(Termination::Signaled(signal)) if *signal == Signal::INT.as_raw())
         })
     }
     /// Observed terminations in pipeline order. A stage has no status here until
-    /// its exit or signal death has been observed by [`Self::poll`] or [`Self::wait`].
+    /// its exit or signal death has been observed by [`Self::try_wait`] or [`Self::wait`].
     pub fn terminations(&self) -> impl ExactSizeIterator<Item = Option<Termination>> + '_ {
-        self.children.iter().map(|(_, status, _)| *status)
+        self.children.iter().map(|(_, termination, _)| *termination)
     }
 
     /// Collect a complete set of stage results in pipeline order.
@@ -578,9 +566,13 @@ impl Job {
 }
 impl Drop for Job {
     fn drop(&mut self) {
-        if self.children.iter().any(|(_, status, _)| status.is_none()) {
+        if self
+            .children
+            .iter()
+            .any(|(_, termination, _)| termination.is_none())
+        {
             let _ = self.signal(Signal::KILL);
-            let _ = self.poll();
+            let _ = self.try_wait();
         }
         let _ = self.reap();
     }
@@ -596,32 +588,18 @@ fn observe(status: WaitStatus, termination: &mut Option<Termination>, stopped: &
         *stopped = false;
     }
 }
-fn duplicate(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
-    Ok(fcntl_dupfd_cloexec(fd, 3)?)
-}
-fn cstring(bytes: &[u8]) -> io::Result<CString> {
-    CString::new(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
-}
 /// Read one ready pipe chunk. Empty output means EOF; EINTR and readiness races retry.
 ///
 /// # Errors
 /// Reports transport errors from the descriptor.
 pub async fn read_chunk(fd: &AsyncFd<OwnedFd>) -> io::Result<Vec<u8>> {
-    loop {
-        match fd
-            .async_io(Interest::READABLE, |fd| read_available(fd))
-            .await
-        {
-            Ok(bytes) => return Ok(bytes),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
+    fd.async_io(Interest::READABLE, |fd| read_available(fd))
+        .await
 }
 
 fn read_available(fd: impl AsFd) -> io::Result<Vec<u8>> {
     let mut bytes = vec![0; crate::IO_CHUNK_BYTES];
-    let count = read(fd, &mut bytes)?;
+    let count = retry_on_intr(|| read(fd.as_fd(), &mut bytes))?;
     bytes.truncate(count);
     Ok(bytes)
 }
@@ -632,18 +610,18 @@ fn observe_leader(
     stopped: &mut bool,
 ) -> io::Result<()> {
     loop {
-        let status = match waitid(
-            WaitId::Pid(pid),
-            WaitIdOptions::EXITED
-                | WaitIdOptions::STOPPED
-                | WaitIdOptions::CONTINUED
-                | WaitIdOptions::NOHANG
-                | WaitIdOptions::NOWAIT,
-        ) {
-            Ok(Some(status)) => status,
-            Ok(None) => return Ok(()),
-            Err(Errno::INTR) => continue,
-            Err(error) => return Err(error.into()),
+        let Some(status) = retry_on_intr(|| {
+            waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED
+                    | WaitIdOptions::STOPPED
+                    | WaitIdOptions::CONTINUED
+                    | WaitIdOptions::NOHANG
+                    | WaitIdOptions::NOWAIT,
+            )
+        })?
+        else {
+            return Ok(());
         };
         if let Some(code) = status.exit_status() {
             *termination = Some(Termination::Exited(code));
@@ -654,19 +632,17 @@ fn observe_leader(
             return Ok(());
         }
         // Consume only stop/continue events; an exit remains unreaped even if it races this call.
-        match waitid(
-            WaitId::Pid(pid),
-            WaitIdOptions::STOPPED | WaitIdOptions::CONTINUED | WaitIdOptions::NOHANG,
-        ) {
-            Ok(Some(status)) => {
-                if status.stopped() {
-                    *stopped = true;
-                } else if status.continued() {
-                    *stopped = false;
-                }
+        if let Some(status) = retry_on_intr(|| {
+            waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::STOPPED | WaitIdOptions::CONTINUED | WaitIdOptions::NOHANG,
+            )
+        })? {
+            if status.stopped() {
+                *stopped = true;
+            } else if status.continued() {
+                *stopped = false;
             }
-            Ok(None) | Err(Errno::INTR) => {}
-            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -693,7 +669,7 @@ fn environment(snapshot: &Snapshot, stage: &crate::plan::Stage) -> io::Result<Ve
             bytes.extend_from_slice(key.as_bytes());
             bytes.push(b'=');
             bytes.extend_from_slice(value.as_bytes());
-            CString::new(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+            CString::new(bytes).map_err(io::Error::from)
         })
         .collect()
 }

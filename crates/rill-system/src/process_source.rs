@@ -1,6 +1,6 @@
 //! Process stdout is a source; terminal stderr uses an owned, cancellable output helper.
 use crate::{
-    job::{Job, State, Termination, read_chunk},
+    job::{Job, Termination, WaitOutcome, read_chunk},
     plan::Plan,
     report,
     resources::SourceError,
@@ -13,8 +13,8 @@ use tokio::io::unix::AsyncFd;
 pub struct ProcessSource {
     pub job: Job,
     plan: Plan,
-    output: Option<AsyncFd<OwnedFd>>,
-    errors: Option<AsyncFd<OwnedFd>>,
+    stdout: Option<AsyncFd<OwnedFd>>,
+    stderr: Option<AsyncFd<OwnedFd>>,
     finished: bool,
     relay: Option<crate::writer::Writer>,
     relaying: bool,
@@ -23,8 +23,8 @@ impl ProcessSource {
     /// Transfer a committed job. Captured stderr requires an owned relay writer.
     pub const fn new(mut job: Job, plan: Plan, relay: Option<crate::writer::Writer>) -> Self {
         Self {
-            output: job.stdout.take(),
-            errors: job.stderr.take(),
+            stdout: job.stdout.take(),
+            stderr: job.stderr.take(),
             job,
             plan,
             finished: false,
@@ -42,7 +42,7 @@ impl ProcessSource {
                     .await?;
                 self.relaying = false;
             }
-            if self.output.is_none() && self.errors.is_none() && self.finished {
+            if self.stdout.is_none() && self.stderr.is_none() && self.finished {
                 self.job.reap()?;
                 if let Some(relay) = self.relay.as_mut() {
                     relay.finish().await?;
@@ -52,14 +52,14 @@ impl ProcessSource {
                 return Ok(None);
             }
             tokio::select! {
-                result = read_optional(self.output.as_ref()), if self.output.is_some() => {
+                result = read_optional(self.stdout.as_ref()) => {
                     let bytes = result?;
-                    if bytes.is_empty() { self.output.take(); }
+                    if bytes.is_empty() { self.stdout.take(); }
                     else { return Ok(Some(bytes)); }
                 }
-                result = read_optional(self.errors.as_ref()), if self.errors.is_some() => {
+                result = read_optional(self.stderr.as_ref()) => {
                     let bytes = result?;
-                    if bytes.is_empty() { self.errors.take(); }
+                    if bytes.is_empty() { self.stderr.take(); }
                     else {
                         self.relay.as_mut().expect("terminal stderr writer").begin(bytes.into())?;
                         self.relaying = true;
@@ -67,16 +67,15 @@ impl ProcessSource {
                 }
                 state = self.job.wait(), if !self.finished => {
                     match state? {
-                        State::Finished => self.finished = true,
-                        State::Stopped => return Err(SourceError::Stopped),
-                        State::Running => unreachable!("wait yields completion or stop"),
+                        WaitOutcome::Finished => self.finished = true,
+                        WaitOutcome::Stopped => return Err(SourceError::Stopped),
                     }
                 }
             }
         }
     }
-    pub async fn suspend(&mut self) -> io::Result<()> {
-        self.job.signal(rustix::process::Signal::STOP)?;
+    /// The resource table has already signaled every process group.
+    pub async fn wait_suspended(&mut self) -> io::Result<()> {
         if let Some(relay) = self.relay.as_mut() {
             relay.suspend().await?;
         }
@@ -91,23 +90,23 @@ impl ProcessSource {
     pub async fn close(mut self) -> Result<(), SourceError> {
         // Snapshot before closing pipes: new SIGPIPE can be caused by this cutoff,
         // but an already observed failure must keep its original meaning.
-        let observation = self.job.poll().map_err(SourceError::from);
-        let observed: Vec<_> = self
+        let wait_error = self.job.try_wait().err().map(SourceError::from);
+        let finished_before_close: Vec<_> = self
             .job
             .terminations()
             .map(|status| status.is_some())
             .collect();
-        self.output.take();
-        self.errors.take();
-        let cleanup = self.job.cancel().await.map_err(SourceError::from);
-        let relay = if let Some(writer) = self.relay.as_mut() {
+        self.stdout.take();
+        self.stderr.take();
+        let job_cleanup = self.job.cancel().await.map_err(SourceError::from);
+        let relay_cleanup = if let Some(writer) = self.relay.as_mut() {
             writer.cancel().await
         } else {
             Ok(())
         };
-        let result = cleanup.as_ref().ok().and_then(|()| {
+        let stage_error = job_cleanup.as_ref().ok().and_then(|()| {
             self.check(|index, termination| {
-                !observed[index]
+                !finished_before_close[index]
                     && (self.job.cleanup_termination(index)
                         || (crate::job::is_sigpipe(termination)
                             && self.plan.output_connected(index)))
@@ -116,10 +115,10 @@ impl ProcessSource {
         });
         SourceError::combine(
             [
-                observation.err(),
-                result,
-                relay.err().map(SourceError::from),
-                cleanup.err(),
+                wait_error,
+                stage_error,
+                relay_cleanup.err().map(SourceError::from),
+                job_cleanup.err(),
             ]
             .into_iter()
             .flatten(),

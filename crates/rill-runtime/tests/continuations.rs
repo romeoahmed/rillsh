@@ -42,6 +42,35 @@ fn number(engine: &Engine) -> i64 {
         _ => panic!("expected Int"),
     })
 }
+
+#[test]
+fn interrupt_between_calls_closes_the_live_source_once() {
+    let module = parse(
+        "interrupt",
+        "fn spin () = spin (); do { let input = stdin (); spin () }",
+    )
+    .unwrap();
+    let mut engine = Engine::standard().unwrap();
+    let mut sources = rill_system::resources::Sources::default();
+    let key = sources.external();
+    for quanta in 0..24 {
+        engine.begin(&module).unwrap();
+        assert!(matches!(
+            next_request(&mut engine).unwrap(),
+            Some(Request::Stdin)
+        ));
+        engine.resume(Ok(Response::Source(key))).unwrap();
+        for _ in 0..quanta {
+            assert_eq!(engine.step(1).unwrap(), Progress::Yielded);
+        }
+        engine.interrupt().unwrap();
+        assert!(
+            matches!(next_request(&mut engine).unwrap(), Some(Request::Close(keys)) if keys == [key])
+        );
+        engine.resume(Ok(Response::Unit)).unwrap();
+        assert!(next_request(&mut engine).unwrap_err().is_cancelled());
+    }
+}
 #[test]
 fn parked_stacks_survive_collection_and_merge_only_new_bindings() {
     let mut engine = Engine::standard().unwrap();

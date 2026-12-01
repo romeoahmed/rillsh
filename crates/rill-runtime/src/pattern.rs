@@ -43,9 +43,10 @@ fn matches<'pattern, 'gc>(
             expected.kind() == value.kind() && expected.equals(value)?
         }
         (Pattern::List(items, rest), Value::List(values)) => {
-            if values.as_slice().len() < items.len()
-                || (matches!(rest, Rest::Exact) && values.as_slice().len() != items.len())
-            {
+            let Some(tail) = values.suffix(items.len()) else {
+                return Ok(false);
+            };
+            if matches!(rest, Rest::Exact) && !tail.as_slice().is_empty() {
                 return Ok(false);
             }
             for (pattern, value) in items.iter().zip(values.as_slice()) {
@@ -54,10 +55,7 @@ fn matches<'pattern, 'gc>(
                 }
             }
             if let Rest::Bind(name) = rest {
-                bindings.push((
-                    name,
-                    Value::List(values.suffix(items.len()).expect("length checked above")),
-                ));
+                bindings.push((name, Value::List(tail)));
             }
             true
         }

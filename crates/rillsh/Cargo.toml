@@ -30,7 +30,7 @@ workspace = true
 [dev-dependencies]
 insta.workspace = true
 criterion.workspace = true
-rustix = { workspace = true, features = ["pty", "event", "fs", "pipe"] }
+rustix = { workspace = true, features = ["pty", "event", "fs"] }
 vt100.workspace = true
 
 [[bench]]

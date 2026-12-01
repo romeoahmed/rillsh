@@ -1,6 +1,6 @@
 //! Metadata leaves the arena as bounded text, with no retained language values.
 use crate::value::Value;
-use rill_syntax::completion::Query;
+use rill_syntax::completion::{MAX_CANDIDATES, MAX_RESULT_BYTES, Query};
 use std::collections::{BTreeMap, HashMap};
 
 pub fn members(globals: &HashMap<String, Value<'_>>, query: &Query) -> Vec<(String, String)> {
@@ -30,7 +30,7 @@ fn candidates<'a, 'gc: 'a>(
     for (name, value) in entries {
         // Arbitrary String keys remain accessible through indexed expressions.
         if name.starts_with(prefix) && identifier(name) {
-            if selected.len() == 200
+            if selected.len() == MAX_CANDIDATES
                 && selected
                     .last_key_value()
                     .is_some_and(|(last, _)| name >= *last)
@@ -38,15 +38,15 @@ fn candidates<'a, 'gc: 'a>(
                 continue;
             }
             selected.insert(name, value);
-            if selected.len() > 200 {
+            if selected.len() > MAX_CANDIDATES {
                 selected.pop_last();
             }
         }
     }
-    let mut remaining: usize = 1024 * 1024;
+    let mut remaining = MAX_RESULT_BYTES;
     selected
         .into_iter()
-        .take_while(|(name, _)| name.len() <= 1024 * 1024)
+        .take_while(|(name, _)| name.len() <= MAX_RESULT_BYTES)
         .map(|(name, value)| {
             (
                 name,

@@ -22,10 +22,11 @@ diff before committing.
 
 ## Regenerate and verify
 
-From this package directory, use the same CLI version as CI.
+From this package directory, install the CLI matching the locked parser library.
 
 ```sh
-cargo install tree-sitter-cli --version 0.27.2 --locked
+parser=$(cargo pkgid --locked -p tree-sitter)
+cargo install --locked "tree-sitter-cli@${parser##*@}"
 tree-sitter generate --js-runtime native
 tree-sitter test
 cargo test -p tree-sitter-rill --locked

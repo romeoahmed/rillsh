@@ -20,13 +20,10 @@ impl Tree {
     }
 }
 
-fn graph(source: &mut String, prefix: char, input: &[u8], side: usize) -> Vec<Tree> {
+fn graph(source: &mut String, prefix: char, nodes: impl Iterator<Item = [u8; 3]>) -> Vec<Tree> {
     let mut trees = vec![Tree::Leaf(0)];
     writeln!(source, "let {prefix}0 = 0").unwrap();
-    for (index, record) in input.as_chunks::<6>().0.iter().enumerate() {
-        let [kind, left, right] = record[side..side + 3] else {
-            unreachable!()
-        };
+    for (index, [kind, left, right]) in nodes.enumerate() {
         let a = usize::from(left) % trees.len();
         let b = usize::from(right) % trees.len();
         let name = index + 1;
@@ -53,35 +50,40 @@ fn graph(source: &mut String, prefix: char, input: &[u8], side: usize) -> Vec<Tr
 }
 
 fn main() {
+    let [equal, reversed, unequal, reflexive] = [
+        "left == right",
+        "right == left",
+        "left != right",
+        "left == left",
+    ]
+    .map(|expression| rill_syntax::parse("comparison", expression).unwrap());
     afl::fuzz!(|input: &[u8]| {
         // At most twelve binary nodes per side; the expanded oracle stays bounded.
         if input.len() < 2 || input.len() > 74 {
             return;
         }
         let mut source = String::new();
-        let a = graph(&mut source, 'a', &input[2..], 0);
-        let b = graph(&mut source, 'b', &input[2..], 3);
+        let (nodes, _) = input[2..].as_chunks::<3>();
+        let (pairs, _) = nodes.as_chunks::<2>();
+        let a = graph(&mut source, 'a', pairs.iter().map(|[left, _]| *left));
+        let b = graph(&mut source, 'b', pairs.iter().map(|[_, right]| *right));
         let left = usize::from(input[0]) % a.len();
         let right = usize::from(input[1]) % b.len();
-        let comparable = a[left].comparable() && b[right].comparable();
-        let expected = comparable.then(|| a[left] == b[right]);
+        writeln!(source, "let left = a{left}\nlet right = b{right}").unwrap();
+        let left_comparable = a[left].comparable();
+        let expected = (left_comparable && b[right].comparable()).then(|| a[left] == b[right]);
         let module = rill_syntax::parse("graphs", &source).unwrap();
         let mut engine = Engine::default();
         engine.begin(&module).unwrap();
         rill_fuzz::pure(&mut engine, 8).unwrap();
 
         for (expression, expected) in [
-            (format!("a{left} == b{right}"), expected),
-            (format!("b{right} == a{left}"), expected),
-            (format!("a{left} != b{right}"), expected.map(|equal| !equal)),
-            (
-                format!("a{left} == a{left}"),
-                a[left].comparable().then_some(true),
-            ),
+            (&equal, expected),
+            (&reversed, expected),
+            (&unequal, expected.map(|value| !value)),
+            (&reflexive, left_comparable.then_some(true)),
         ] {
-            engine
-                .begin(&rill_syntax::parse("comparison", &expression).unwrap())
-                .unwrap();
+            engine.begin(expression).unwrap();
             let result = rill_fuzz::pure(&mut engine, 8);
             if let Some(expected) = expected {
                 result.unwrap();

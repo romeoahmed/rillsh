@@ -1,4 +1,6 @@
 //! Interactive stream display participates in evaluation, cleanup and publication.
+mod support;
+
 use rill_runtime::{Engine, Error, Progress, host, value::Value};
 
 fn display(engine: &mut Engine, source: &str, fail: bool) -> Result<Vec<String>, Error> {
@@ -51,6 +53,16 @@ fn stream_items_display_under_gc_before_bindings_publish() {
         .unwrap(),
         ["\"a\\u{1b}[2J\"", "bytes [255]"]
     );
+    let rows = display(
+        &mut engine,
+        r#"items [{name: "first", payload: some [40, 2]}]"#,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        rows,
+        [r#"{name: "first", payload: Option.Some {value: [40, 2]}}"#]
+    );
 }
 
 #[test]
@@ -72,39 +84,32 @@ fn failed_display_discards_publication_and_preserves_script_boundaries() {
             .kind,
         "UnconsumedStream"
     );
-    engine
-        .begin(&rill_syntax::parse("script", "range 0 2").unwrap())
-        .unwrap();
-    loop {
-        match engine.step(16) {
-            Err(error) => {
-                assert_eq!(error.kind, "UnconsumedStream");
-                break;
-            }
-            Ok(Progress::Yielded) => {}
-            result => panic!("unexpected script result: {result:?}"),
-        }
-    }
+    assert_eq!(
+        support::run(&mut engine, "range 0 2").unwrap_err().kind,
+        "UnconsumedStream"
+    );
+}
+
+fn render_table(source: &str) -> String {
+    let mut engine = Engine::default();
+    support::run(&mut engine, source).unwrap();
+    engine.inspect(|value| rill_runtime::presentation::render(value, 120).unwrap())
 }
 
 #[test]
-fn structural_previews_expose_stream_payloads_and_heterogeneous_fields() {
-    let mut engine = Engine::standard().unwrap();
-    let rows = display(
-        &mut engine,
-        r#"items [{name: "first", payload: some [40, 2]}]"#,
-        false,
-    )
-    .unwrap();
-    assert!(rows[0].contains("name: \"first\""));
-    assert!(rows[0].contains("Option.Some"));
-    assert!(rows[0].contains("[40, 2]"));
-    display(
-        &mut engine,
-        r#"[{name: "first"}, {name: "second", size: 42}]"#,
-        false,
-    )
-    .unwrap();
-    let rendered = engine.inspect(|value| rill_runtime::presentation::render(value, 120).unwrap());
-    assert!(rendered.contains("size: 42"), "{rendered}");
+fn record_rows_follow_the_first_rows_column_order() {
+    let table = render_table(r#"[{name: "first", size: 1234}, {size: 5678, name: "other"}]"#);
+    insta::assert_snapshot!(table, @"
+    name  │ size
+    ──────┼─────
+    first │ 1234
+    other │ 5678
+    ");
+}
+
+#[test]
+fn heterogeneous_rows_show_each_records_own_fields() {
+    insta::assert_snapshot!(render_table(
+        r#"[{name: "first"}, {name: "second", size: 42}]"#
+    ));
 }

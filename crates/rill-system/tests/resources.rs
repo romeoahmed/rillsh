@@ -2,7 +2,7 @@
 use rill_system::resources::{DirectorySource, Item, SourceError, Sources};
 use std::time::Duration;
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test]
 async fn selection_preserves_source_identity_and_closes_each_exhausted_input() {
     let directory = tempfile::tempdir().unwrap();
     for name in ["left", "right"] {
@@ -51,7 +51,7 @@ async fn selection_preserves_source_identity_and_closes_each_exhausted_input() {
     result.expect("directory selection did not finish");
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test]
 async fn invalid_selection_does_not_consume_live_resources() {
     let mut sources = Sources::default();
     let directory = tempfile::tempdir().unwrap();

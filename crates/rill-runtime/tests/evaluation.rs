@@ -239,15 +239,15 @@ proptest::proptest! {
     ))]
     #[test]
     fn checked_addition_agrees_with_wider_integer_arithmetic(a: i64, b: i64) {
-        let module = parse("arithmetic", &format!("({a}) + ({b})")).unwrap();
+        let source = format!("({a}) + ({b})");
         let mut engine = Engine::default();
-        engine.begin(&module).unwrap();
+        let result = support::run(&mut engine, &source);
         let expected = i64::try_from(i128::from(a) + i128::from(b));
         if let Ok(expected) = expected {
-            support::finish(&mut engine).unwrap();
+            result.unwrap();
             proptest::prop_assert_eq!(integer(&engine), expected);
         } else {
-            proptest::prop_assert_eq!(support::finish(&mut engine).unwrap_err().kind, "ArithmeticError");
+            proptest::prop_assert_eq!(result.unwrap_err().kind, "ArithmeticError");
         }
     }
 
@@ -255,7 +255,7 @@ proptest::proptest! {
     fn curried_recursion_is_independent_of_quantum_and_collection_schedule(
         values in proptest::collection::vec(-1000_i64..1000, 0..64),
         fuel in 1_usize..129,
-        collect in proptest::prelude::any::<bool>(),
+        collect: bool,
     ) {
         let source = format!(
             "let sum = rec {{ loop total xs => match xs of {{ [] => total, [x, ..tail] => loop (total + x * x) tail }} }}; sum 0 {}",

@@ -1,7 +1,7 @@
 //! Cancellable descriptor reads preserve shared status flags and join blocking workers.
 use rustix::{
     event::{PollFd, PollFlags, poll},
-    io::{Errno, read},
+    io::{Errno, read, retry_on_intr},
 };
 use std::{io, os::fd::OwnedFd};
 use tokio::task::JoinHandle;
@@ -90,11 +90,7 @@ fn read_ready(fd: &OwnedFd, cancel: &OwnedFd) -> io::Result<Option<Vec<u8>>> {
         PollFd::new(cancel, PollFlags::IN),
     ];
     loop {
-        match poll(&mut events, None) {
-            Err(Errno::INTR) => continue,
-            Err(error) => return Err(error.into()),
-            Ok(_) => {}
-        }
+        retry_on_intr(|| poll(&mut events, None))?;
         if !events[1].revents().is_empty() {
             return Ok(None);
         }
@@ -118,40 +114,32 @@ mod tests {
     use super::Input;
     use rustix::fs::fcntl_getfl;
 
-    #[tokio::test(flavor = "current_thread")]
+    use std::{
+        pin::pin,
+        task::{Context, Waker},
+    };
+
+    fn start_pending_read(input: &mut Input) {
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(pin!(input.next()).poll(&mut cx).is_pending());
+    }
+
+    #[tokio::test]
     async fn cancelling_a_pending_read_joins_the_worker_without_changing_shared_flags() {
         let (reader, _writer) = crate::sys::pipe().unwrap();
         let observer = reader.try_clone().unwrap();
         let flags = fcntl_getfl(&observer).unwrap();
         let mut input = Input::new(reader).unwrap();
-        {
-            let next = input.next();
-            tokio::pin!(next);
-            tokio::select! {
-                biased;
-                result = &mut next => panic!("empty open pipe unexpectedly completed: {result:?}"),
-                () = tokio::task::yield_now() => {}
-            }
-        }
+        start_pending_read(&mut input);
         input.close().await.unwrap();
         assert_eq!(fcntl_getfl(&observer).unwrap(), flags);
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test]
     async fn pausing_a_read_keeps_every_byte_and_eof_available_after_resumption() {
         let (reader, writer) = crate::sys::pipe().unwrap();
         let mut input = Input::new(reader).unwrap();
-        {
-            let read = input.next();
-            tokio::pin!(read);
-            // Register a read while the open pipe is empty, then stop awaiting it.
-            std::future::poll_fn(|cx| {
-                use std::{future::Future, task::Poll};
-                assert!(read.as_mut().poll(cx).is_pending());
-                Poll::Ready(())
-            })
-            .await;
-        }
+        start_pending_read(&mut input);
         rustix::io::write(&writer, b"retained input").unwrap();
         drop(writer);
         // Cancellation may win the race or the worker may already hold the bytes.

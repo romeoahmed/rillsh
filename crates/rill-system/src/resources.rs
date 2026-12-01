@@ -170,53 +170,37 @@ impl Resource {
     }
 
     async fn next(&mut self) -> Result<Option<Item>, SourceError> {
-        match self {
-            Self::FileWriter(writer) => {
-                return writer
-                    .flush()
-                    .await
-                    .map(|()| Some(Item::Written(true)))
-                    .map_err(SourceError::from);
+        loop {
+            match self {
+                Self::FileWriter(writer) => {
+                    writer.flush().await?;
+                    return Ok(Some(Item::Written(true)));
+                }
+                Self::External => return std::future::pending().await,
+                Self::Output(output) => return Ok(Some(Item::Written(output.flush().await?))),
+                Self::Input(source) => {
+                    let bytes = source.next().await?;
+                    return Ok((!bytes.is_empty()).then_some(Item::Bytes(bytes)));
+                }
+                Self::Process(source) => return Ok(source.next().await?.map(Item::Bytes)),
+                Self::Ready(source) => {
+                    let mut source = source
+                        .take()
+                        .ok_or_else(|| io::Error::other("source is closed"))?;
+                    *self = Self::Reading(tokio::task::spawn_blocking(move || {
+                        let result = source.next();
+                        (source, result)
+                    }));
+                }
+                Self::Reading(worker) => {
+                    let result = worker.await;
+                    *self = Self::Ready(None);
+                    let (source, result) = result.map_err(io::Error::other)?;
+                    *self = Self::Ready(Some(source));
+                    return Ok(result?.map(Item::Entry));
+                }
             }
-            Self::External => return std::future::pending().await,
-            Self::Output(output) => {
-                return output
-                    .flush()
-                    .await
-                    .map(|open| Some(Item::Written(open)))
-                    .map_err(SourceError::from);
-            }
-            Self::Input(source) => {
-                return source
-                    .next()
-                    .await
-                    .map(|bytes| (!bytes.is_empty()).then_some(Item::Bytes(bytes)))
-                    .map_err(SourceError::from);
-            }
-            Self::Process(source) => {
-                return source.next().await.map(|bytes| bytes.map(Item::Bytes));
-            }
-            Self::Ready(source) => {
-                let mut source = source
-                    .take()
-                    .ok_or_else(|| io::Error::other("source is closed"))?;
-                *self = Self::Reading(tokio::task::spawn_blocking(move || {
-                    let result = source.next();
-                    (source, result)
-                }));
-            }
-            Self::Reading(_) => {}
         }
-        let Self::Reading(worker) = self else {
-            unreachable!("directory read")
-        };
-        let result = worker.await;
-        *self = Self::Ready(None);
-        let (source, result) = result.map_err(io::Error::other)?;
-        *self = Self::Ready(Some(source));
-        result
-            .map(|entry| entry.map(Item::Entry))
-            .map_err(SourceError::from)
     }
 }
 /// Resources owned by one evaluation. Call [`Self::close_all`] to finish outstanding work.
@@ -248,7 +232,7 @@ impl Sources {
                 "stdin already has a live source",
             ));
         }
-        let fd = rustix::io::fcntl_dupfd_cloexec(std::io::stdin().as_fd(), 3)?;
+        let fd = std::io::stdin().as_fd().try_clone_to_owned()?;
         let key = self
             .entries
             .insert(Resource::Input(crate::input::Input::new(fd)?));
@@ -417,7 +401,7 @@ impl Sources {
         for resource in self.entries.values_mut() {
             match resource {
                 Resource::Process(source) => {
-                    source.suspend().await?;
+                    source.wait_suspended().await?;
                 }
                 Resource::Input(input) => input.pause().await?,
                 Resource::FileWriter(writer) => writer.flush().await?,

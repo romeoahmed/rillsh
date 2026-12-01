@@ -1,5 +1,6 @@
 //! One short-lived filesystem worker per editor, with bounded results and explicit reaping.
 use rill_editor::completion::{Request, Target};
+use rill_syntax::completion::{MAX_CANDIDATES, MAX_RESULT_BYTES};
 use rill_system::{
     job::{Job, LaunchMode, Snapshot, read_chunk},
     plan::{Plan, Stage},
@@ -12,9 +13,6 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-
-const BYTES: usize = 1024 * 1024;
-const CANDIDATES: usize = 200;
 
 pub async fn complete(
     mut request: Request,
@@ -82,7 +80,7 @@ async fn collect(job: &mut Job) -> io::Result<Vec<u8>> {
         if chunk.is_empty() {
             break;
         }
-        if chunk.len() > BYTES.saturating_sub(bytes.len()) {
+        if chunk.len() > MAX_RESULT_BYTES.saturating_sub(bytes.len()) {
             return Err(io::Error::other("completion output limit exceeded"));
         }
         bytes.extend(chunk);
@@ -120,7 +118,7 @@ fn decode(bytes: &[u8], command: bool) -> io::Result<Vec<(String, String)>> {
             let source = rill_syntax::completion::path_source(path, command);
             total = total
                 .checked_add(source.len() + kind.len())
-                .filter(|size| *size <= BYTES)
+                .filter(|size| *size <= MAX_RESULT_BYTES)
                 .ok_or_else(|| io::Error::other("completion text limit exceeded"))?;
             Ok((source, kind.into()))
         })
@@ -235,12 +233,14 @@ fn scan(
         if kind == b'd' {
             path.push(b'/');
         }
-        if selected.contains_key(&path) || path.len() + 2 > BYTES.saturating_sub(*retained) {
+        if selected.contains_key(&path)
+            || path.len() + 2 > MAX_RESULT_BYTES.saturating_sub(*retained)
+        {
             continue;
         }
         *retained += path.len() + 2;
         selected.insert(path, kind);
-        if selected.len() > CANDIDATES
+        if selected.len() > MAX_CANDIDATES
             && let Some((path, _)) = selected.pop_last()
         {
             *retained -= path.len() + 2;

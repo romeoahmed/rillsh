@@ -1,12 +1,12 @@
 //! A fresh executable waits for launch commit, then execs the target without a fork callback.
 pub(crate) mod setup;
 use crate::sys;
-use rustix::io::{FdFlags, fcntl_setfd, read, write};
+use rustix::io::{FdFlags, fcntl_setfd, read, retry_on_intr, write};
 use std::{
     ffi::{CString, OsString},
     io,
     os::{
-        fd::{AsFd, FromRawFd, OwnedFd},
+        fd::{FromRawFd, OwnedFd},
         unix::ffi::{OsStrExt, OsStringExt},
     },
 };
@@ -64,24 +64,21 @@ pub unsafe fn run(arguments: impl IntoIterator<Item = OsString>) -> io::Result<u
         )
     };
     let argv = protocol
-        .map(|s| {
-            CString::new(s.into_vec())
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-    let result = execute(&gate, &status, &cwd, stage, &argv);
-    let code = result.raw_os_error().unwrap_or(libc::EIO);
-    let message = [stage.to_le_bytes(), code.to_le_bytes()].concat();
-    let mut remaining = message.as_slice();
-    while !remaining.is_empty() {
-        match write(&status, remaining) {
-            Ok(0) => break,
-            Ok(count) => remaining = &remaining[count..],
-            Err(rustix::io::Errno::INTR) => {}
-            Err(_) => break,
-        }
-    }
+        .map(|s| CString::new(s.into_vec()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let Err(error) = execute(&gate, &status, &cwd, stage, &argv);
+    let _ = write_status(&status, stage, error.raw_os_error().unwrap_or(libc::EIO));
     Ok(127)
+}
+
+fn write_status(status: &OwnedFd, stage: i32, code: i32) -> io::Result<()> {
+    // Status records fit in PIPE_BUF and must be written atomically across stages.
+    let record = [stage.to_le_bytes(), code.to_le_bytes()];
+    let bytes = record.as_flattened();
+    if retry_on_intr(|| write(status, bytes))? != bytes.len() {
+        return Err(io::Error::other("incomplete launch status record"));
+    }
+    Ok(())
 }
 fn execute(
     gate: &OwnedFd,
@@ -89,57 +86,40 @@ fn execute(
     cwd: &OwnedFd,
     stage: i32,
     argv: &[CString],
-) -> io::Error {
-    if let Err(error) = sys::prepare_exec() {
-        return error;
+) -> io::Result<!> {
+    sys::prepare_exec()?;
+    for fd in [status, cwd, gate] {
+        fcntl_setfd(fd, FdFlags::CLOEXEC)?;
     }
-    if let Err(error) = fcntl_setfd(status, FdFlags::CLOEXEC)
-        .and_then(|()| fcntl_setfd(cwd, FdFlags::CLOEXEC))
-        .and_then(|()| fcntl_setfd(gate, FdFlags::CLOEXEC))
-    {
-        return error.into();
-    }
-    let argv = match setup::apply(argv, cwd) {
-        Ok(argv) => argv,
-        Err(error) => return error,
-    };
+    let argv = setup::apply(argv, cwd)?;
     let program = &argv[0];
     // Readiness also confirms ordered redirects succeeded. No target runs until
     // every helper has reached this barrier; blocked opens remain cancellable.
-    let ready = [stage.to_le_bytes(), 0_i32.to_le_bytes()].concat();
-    loop {
-        match write(status, &ready) {
-            Ok(count) if count == ready.len() => break,
-            Err(rustix::io::Errno::INTR) => {}
-            Err(error) => return error.into(),
-            Ok(_) => return io::Error::other("incomplete launch readiness record"),
-        }
-    }
-    let mut byte = [0];
-    loop {
-        match read(gate.as_fd(), &mut byte) {
-            Ok(1) => break,
-            Err(rustix::io::Errno::INTR) => {}
-            Ok(_) => return io::Error::new(io::ErrorKind::BrokenPipe, "launch was cancelled"),
-            Err(error) => return error.into(),
-        }
+    write_status(status, stage, 0)?;
+    if retry_on_intr(|| read(gate, &mut [0]))? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "launch was cancelled",
+        ));
     }
     if program.to_bytes().contains(&b'/') {
-        return sys::exec(program, argv);
+        return Err(sys::exec(program, argv));
     }
     let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
     let mut denied = false;
     for directory in std::env::split_paths(&path) {
         let candidate = directory.join(std::ffi::OsStr::from_bytes(program.to_bytes()));
-        let Ok(candidate) = CString::new(candidate.as_os_str().as_bytes()) else {
-            continue;
-        };
+        let candidate = CString::new(candidate.into_os_string().into_vec())?;
         let error = sys::exec(&candidate, argv);
         match error.raw_os_error() {
             Some(libc::ENOENT | libc::ENOTDIR) => {}
             Some(libc::EACCES) => denied = true,
-            _ => return error,
+            _ => return Err(error),
         }
     }
-    io::Error::from_raw_os_error(if denied { libc::EACCES } else { libc::ENOENT })
+    Err(io::Error::from_raw_os_error(if denied {
+        libc::EACCES
+    } else {
+        libc::ENOENT
+    }))
 }

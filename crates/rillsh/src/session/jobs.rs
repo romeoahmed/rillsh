@@ -4,7 +4,7 @@ use rill_runtime::{
     host::{JobSnapshot, Response, RunMode},
 };
 use rill_system::{
-    job::{Job, State},
+    job::{Job, WaitOutcome},
     plan::Plan,
 };
 use std::collections::BTreeMap;
@@ -14,36 +14,39 @@ pub struct Entry {
     pub plan: Plan,
     pub cancelled: bool,
     pub acknowledged: bool,
-    notified: State,
+    last_notified: Option<WaitOutcome>,
     pub modes: Option<rustix::termios::Termios>,
 }
 #[derive(Default)]
 pub struct Jobs {
-    next: i64,
+    last_id: i64,
     pub entries: BTreeMap<i64, Entry>,
+}
+const fn state_label(state: Option<WaitOutcome>) -> &'static str {
+    match state {
+        None => "running",
+        Some(WaitOutcome::Stopped) => "stopped",
+        Some(WaitOutcome::Finished) => "completed",
+    }
 }
 impl Jobs {
     pub fn allocate(&mut self) -> Result<i64, Error> {
-        self.next = self
-            .next
+        self.last_id = self
+            .last_id
             .checked_add(1)
             .ok_or_else(|| Error::new("LimitExceeded", "job identities exhausted"))?;
-        Ok(self.next)
+        Ok(self.last_id)
     }
     pub fn notify(&mut self, output: &rill_editor::Notifications) -> Result<bool, Error> {
         for (id, entry) in &mut self.entries {
             let state = entry.poll()?;
-            if !entry.acknowledged && state != entry.notified {
-                let message = match state {
-                    State::Running => "running",
-                    State::Stopped => "stopped",
-                    State::Finished => "completed",
-                };
+            if !entry.acknowledged && state != entry.last_notified {
+                let message = state_label(state);
                 if !output.try_print(format!("[job {id}] {message}")) {
                     return Ok(true);
                 }
             }
-            entry.notified = state;
+            entry.last_notified = state;
         }
         Ok(false)
     }
@@ -60,11 +63,7 @@ impl Jobs {
                 Ok(JobSnapshot {
                     id: *id,
                     kind: "process",
-                    state: match state {
-                        State::Running => "running",
-                        State::Stopped => "stopped",
-                        State::Finished => "completed",
-                    },
+                    state: state_label(state),
                 })
             })
             .collect()
@@ -73,7 +72,7 @@ impl Jobs {
         let mut live = false;
         for entry in self.entries.values_mut() {
             // Visit every entry so completed peers are reaped even while another runs.
-            live |= entry.poll()? != State::Finished;
+            live |= entry.poll()? != Some(WaitOutcome::Finished);
         }
         Ok(live)
     }
@@ -91,9 +90,9 @@ impl Jobs {
     }
 }
 impl Entry {
-    fn poll(&mut self) -> Result<State, Error> {
-        let state = self.job.poll()?;
-        if state == State::Finished {
+    fn poll(&mut self) -> Result<Option<WaitOutcome>, Error> {
+        let state = self.job.try_wait()?;
+        if state == Some(WaitOutcome::Finished) {
             self.job.reap()?;
         }
         Ok(state)
@@ -105,7 +104,7 @@ impl Entry {
             plan,
             cancelled: false,
             acknowledged: false,
-            notified: State::Running,
+            last_notified: None,
             modes: None,
         }
     }
@@ -195,10 +194,10 @@ impl super::Session {
             ));
         }
         let entry = self.jobs.get(id)?;
-        let state = entry.job.poll()?;
+        let state = entry.job.try_wait()?;
         match operation {
             Control::Cancel => {
-                if state != State::Finished {
+                if state != Some(WaitOutcome::Finished) {
                     entry.cancelled = true;
                     entry.job.cancel().await?;
                 }
@@ -206,7 +205,7 @@ impl super::Session {
                 return Ok(Response::Unit);
             }
             Control::Background => {
-                if state == State::Stopped {
+                if state == Some(WaitOutcome::Stopped) {
                     entry.job.resume()?;
                 }
                 return Ok(Response::Unit);
@@ -214,7 +213,7 @@ impl super::Session {
             Control::Wait | Control::Foreground => {}
         }
         let foreground = matches!(operation, Control::Foreground);
-        if foreground && state != State::Finished {
+        if foreground && state != Some(WaitOutcome::Finished) {
             entry.foreground(self.terminal.as_ref())?;
         }
 
@@ -226,12 +225,12 @@ impl super::Session {
             }
             () = super::stop_event(&mut self.stop), if self.terminal.is_some() && !self.engine.cleaning() => {
                 self.suspend_requested = true;
-                Ok(State::Stopped)
+                Ok(WaitOutcome::Stopped)
             }
         };
         if self.terminal.is_some()
             && !self.engine.cleaning()
-            && (self.suspend_requested || matches!(result, Ok(State::Stopped)) && foreground)
+            && (self.suspend_requested || matches!(result, Ok(WaitOutcome::Stopped)) && foreground)
         {
             self.suspend_requested = true;
             self.pending = Some(super::continuation::Pending::Control { id, operation });
@@ -251,7 +250,7 @@ impl super::Session {
         }
         let state = result?;
         restoration?;
-        if state == State::Stopped {
+        if state == WaitOutcome::Stopped {
             return Err(Error::new(
                 "JobStopped",
                 "job is stopped; use bg or fg to resume it",

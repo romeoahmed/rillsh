@@ -1,17 +1,9 @@
 //! Prepared comparison includes VM quanta and GC pacing; graph construction is untimed.
-use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use rill_runtime::{Engine, Progress, value::Value};
-use rill_syntax::parse;
+mod support;
 
-fn finish(engine: &mut Engine) {
-    loop {
-        match engine.step(1024).unwrap() {
-            Progress::Complete => break,
-            Progress::Yielded => {}
-            Progress::Waiting => panic!("pure benchmark requested host I/O"),
-        }
-    }
-}
+use criterion::{Criterion, criterion_group, criterion_main};
+use rill_runtime::{Engine, value::Value};
+use rill_syntax::parse;
 
 fn equality(c: &mut Criterion) {
     let wide = (0..4096)
@@ -66,26 +58,14 @@ let right = graph 40
         ),
     ] {
         let setup = parse("setup", &setup).unwrap();
-        c.bench_function(&format!("equality/{name}"), |b| {
-            b.iter_batched_ref(
-                || {
-                    let mut engine = Engine::default();
-                    engine.begin(&setup).unwrap();
-                    finish(&mut engine);
-                    engine.begin(&comparison).unwrap();
-                    engine
-                },
-                |engine| {
-                    finish(engine);
-                    assert!(
-                        engine.inspect(
-                            |value| matches!(value, Value::Bool(equal) if equal == expected)
-                        )
-                    );
-                },
-                BatchSize::LargeInput,
-            );
-        });
+        support::prepared(
+            c,
+            &format!("equality/{name}"),
+            Engine::default,
+            &[&setup],
+            &comparison,
+            |value| matches!(value, Value::Bool(equal) if equal == expected),
+        );
     }
 }
 criterion_group!(benches, equality);

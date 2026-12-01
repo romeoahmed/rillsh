@@ -3,7 +3,7 @@
 //! One frame is outstanding at a time. Its acknowledgement follows the actual write,
 //! so cancellation can reap the helper and suspension never repeats a written prefix.
 use crate::{
-    job::{Job, LaunchMode, Snapshot, State},
+    job::{Job, LaunchMode, Snapshot, WaitOutcome},
     output::Output,
     plan::{Plan, Stage},
 };
@@ -123,8 +123,7 @@ impl Writer {
     /// # Errors
     /// Reports signal or child-observation failures.
     pub async fn suspend(&mut self) -> io::Result<()> {
-        self.job.signal(rustix::process::Signal::STOP)?;
-        self.job.wait().await.map(|_| ())
+        self.job.suspend().await.map(|_| ())
     }
     /// Resume the same helper and retained transport frame.
     ///
@@ -152,7 +151,7 @@ impl Writer {
         }
         self.input.take();
         match self.job.wait().await {
-            Ok(State::Finished) => self.job.reap(),
+            Ok(WaitOutcome::Finished) => self.job.reap(),
             Ok(_) => self.cancel().await,
             Err(error) => match self.cancel().await {
                 Ok(()) => Err(error),

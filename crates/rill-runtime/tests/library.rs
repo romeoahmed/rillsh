@@ -1,5 +1,6 @@
 //! Bundled library contracts, independent value models and cleanup under collection.
 mod support;
+use proptest::{collection::vec, prelude::any, prop_oneof, strategy::Just};
 use rill_runtime::{Engine, Progress, value::Value};
 use support::run;
 
@@ -298,10 +299,8 @@ fn json_error_paths_follow_nested_values_after_completed_siblings() {
 }
 
 #[test]
-fn sorting_is_stable_and_checks_input_before_callbacks() {
+fn sorting_checks_limits_and_comparable_keys() {
     let mut engine = Engine::standard().unwrap();
-    run(&mut engine, r#"[{key: 2, id: "a"}, {key: 1, id: "b"}, {key: 2, id: "c"}] |> sort_by { item => item.key } |> map { item => item.id } |> equal ["b", "a", "c"]"#).unwrap();
-    assert!(engine.inspect(|v| matches!(v, Value::Bool(true))));
     assert_eq!(
         run(
             &mut engine,
@@ -552,7 +551,7 @@ proptest::proptest! {
     ))]
     #[test]
     fn list_flat_map_matches_ordered_concatenation(
-        lists in proptest::collection::vec(proptest::collection::vec(-100_i64..100, 0..8), 0..12),
+        lists in vec(vec(-100_i64..100, 0..8), 0..12),
     ) {
         let mut engine = Engine::standard().unwrap();
         run(&mut engine, &format!("{lists:?} |> flat_map identity")).unwrap();
@@ -568,7 +567,7 @@ proptest::proptest! {
 
     #[test]
     fn aggregation_preserves_first_keys_and_items(
-        values in proptest::collection::vec(-20_i64..20, 0..40),
+        values in vec(-20_i64..20, 0..40),
     ) {
         // A small linear model keeps the oracle independent of the runtime's hash tables.
         let mut groups: Vec<(String, Vec<i64>)> = Vec::new();
@@ -697,8 +696,31 @@ proptest::proptest! {
         proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions")
     ))]
     #[test]
+    fn nul_records_are_independent_of_chunk_boundaries(
+        chunks in vec(
+            vec(prop_oneof![Just(0), any::<u8>()], 0..12),
+            0..12,
+        ),
+    ) {
+        let input: Vec<_> = chunks.iter().flatten().copied().collect();
+        let expected: Vec<_> = input.split_inclusive(|&byte| byte == 0)
+            .map(|record| record.strip_suffix(&[0]).unwrap_or(record).to_vec())
+            .collect();
+        let mut engine = Engine::standard().unwrap();
+        run(&mut engine, &format!("{chunks:?} |> map bytes |> items |> split_nul |> collect")).unwrap();
+        let actual = engine.inspect(|value| {
+            let Value::List(records) = value else { panic!("expected List") };
+            records.as_slice().iter().map(|record| {
+                let Value::Bytes(record) = record else { panic!("expected Bytes") };
+                record.0.to_vec()
+            }).collect::<Vec<_>>()
+        });
+        proptest::prop_assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn json_objects_preserve_source_order_and_integer_values(
-        values in proptest::collection::vec(proptest::prelude::any::<i64>(), 0..40),
+        values in vec(any::<i64>(), 0..40),
     ) {
         // Reverse the keys so sorting them cannot accidentally satisfy the oracle.
         let pairs: Vec<_> = values.iter().enumerate().rev()
@@ -719,10 +741,11 @@ proptest::proptest! {
     }
 
     #[test]
-    fn sorting_preserves_equal_key_order_across_runs(keys in proptest::collection::vec(-8_i64..8, 0..200)) {
+    fn sorting_preserves_equal_key_order_across_runs(keys in vec(-8_i64..8, 0..200)) {
         let mut expected: Vec<_> = keys.iter().copied().enumerate().collect();
+        let input = serde_json::to_string(&expected).unwrap();
+        let source = format!("{input} |> sort_by {{ pair => pair[1] }}");
         expected.sort_by_key(|(_, key)| *key);
-        let source = format!("{} |> sort_by {{ pair => pair[1] }}", serde_json::to_string(&keys.iter().enumerate().collect::<Vec<_>>()).unwrap());
         let mut engine = Engine::standard().unwrap();
         run(&mut engine, &source).unwrap();
         engine.inspect(|value| {

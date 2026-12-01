@@ -38,11 +38,7 @@ fn complete_forms() {
         "^echo foo#bar # comment",
         "do { let f = { a b => a + b }; f 1 2 }",
     ] {
-        assert!(
-            parse("test", source).is_ok(),
-            "{source}: {:?}",
-            parse("test", source).err()
-        );
+        parse("test", source).unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
     }
 }
 
@@ -112,11 +108,7 @@ fn command_words_remain_distinct_and_redirections_are_ordered() {
         "^echo --flag /tmp a-b if foo#bar",
         "^echo $(plan { ^cat })",
     ] {
-        assert!(
-            parse("test", source).is_ok(),
-            "rejected {source}: {:?}",
-            parse("test", source).err()
-        );
+        parse("test", source).unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
     }
 }
 
@@ -135,11 +127,7 @@ fn delimiters_change_newline_context_but_blocks_restore_it() {
         "1\n|> f",
         "{with: 1}.with",
     ] {
-        assert!(
-            parse("test", source).is_ok(),
-            "rejected {source}: {:?}",
-            parse("test", source).err()
-        );
+        parse("test", source).unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
     }
     let module = parse("test", "f\nx").unwrap();
     assert_eq!(module.statements.len(), 2);
@@ -185,10 +173,7 @@ proptest::proptest! {
     fn arbitrary_source_has_valid_diagnostic_boundaries(source in "(?s).{0,200}") {
         if let Err(errors) = parse("property", &source) {
             for error in errors {
-                proptest::prop_assert!(error.span.start <= error.span.end);
-                proptest::prop_assert!(error.span.end <= source.len());
-                proptest::prop_assert!(source.is_char_boundary(error.span.start));
-                proptest::prop_assert!(source.is_char_boundary(error.span.end));
+                proptest::prop_assert!(source.get(error.span.clone()).is_some(), "{:?}", error.span);
             }
         }
     }

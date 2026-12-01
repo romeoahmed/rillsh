@@ -34,7 +34,7 @@ impl Session {
 }
 
 pub fn module(mut file: rill_system::source::SourceFile) -> io::Result<Response> {
-    let text = file.read(16 * 1024 * 1024)?;
+    let text = file.read(crate::SOURCE_LIMIT)?;
     Ok(Response::ModuleText { file, text })
 }
 pub fn text(cwd: &OwnedFd, path: &Path, max_bytes: usize) -> io::Result<Response> {

@@ -1,6 +1,6 @@
 //! Real helper launches exercise gates, transport, stage status and cleanup.
 use rill_system::{
-    job::{Job, Snapshot, State, Termination, read_chunk},
+    job::{Job, Snapshot, Termination, WaitOutcome, read_chunk},
     plan::{Plan, Stage},
 };
 use std::{ffi::CString, os::fd::OwnedFd, path::Path};
@@ -30,7 +30,7 @@ async fn drain(source: Option<AsyncFd<OwnedFd>>) -> Vec<u8> {
     }
     bytes
 }
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test]
 async fn gated_pipeline_preserves_output_and_exit_status() {
     let plan = plan(&[&["printf", "%s", "hello world"], &["cat"]]);
     let mut job = Job::prepare(
@@ -54,7 +54,7 @@ async fn gated_pipeline_preserves_output_and_exit_status() {
         String::from_utf8_lossy(&stderr)
     );
     assert_eq!(stderr, b"");
-    assert_eq!(state.unwrap(), State::Finished);
+    assert_eq!(state.unwrap(), WaitOutcome::Finished);
     assert_eq!(
         job.completed_terminations().unwrap(),
         [Termination::Exited(0), Termination::Exited(0)]
@@ -62,7 +62,7 @@ async fn gated_pipeline_preserves_output_and_exit_status() {
     job.reap().unwrap();
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test]
 async fn launch_failure_is_distinct_from_target_exit_127() {
     let context = Snapshot::current().unwrap();
     let mut failure = Job::prepare(
@@ -84,7 +84,7 @@ async fn launch_failure_is_distinct_from_target_exit_127() {
     .await
     .unwrap();
     exited.commit().await.unwrap();
-    assert_eq!(exited.wait().await.unwrap(), State::Finished);
+    assert_eq!(exited.wait().await.unwrap(), WaitOutcome::Finished);
     assert_eq!(
         exited.completed_terminations().unwrap(),
         [Termination::Exited(127)]
@@ -92,7 +92,24 @@ async fn launch_failure_is_distinct_from_target_exit_127() {
     exited.reap().unwrap();
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[test]
+fn pipeline_length_is_independent_of_the_parents_open_pipe_count() {
+    let source = format!("^printf kept{}", " | ^cat".repeat(32));
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"ulimit -n 48 && exec "$1" -c "$2""#, "launch-test"])
+        .arg(env!("CARGO_BIN_EXE_rillsh"))
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"kept");
+}
+
+#[tokio::test]
 async fn exec_target_receives_default_sigpipe_disposition() {
     let mut job = Job::prepare(
         Path::new(env!("CARGO_BIN_EXE_rillsh")),
@@ -103,7 +120,7 @@ async fn exec_target_receives_default_sigpipe_disposition() {
     .await
     .unwrap();
     job.commit().await.unwrap();
-    assert_eq!(job.wait().await.unwrap(), State::Finished);
+    assert_eq!(job.wait().await.unwrap(), WaitOutcome::Finished);
     assert_eq!(
         job.completed_terminations().unwrap(),
         [Termination::Signaled(
@@ -113,7 +130,7 @@ async fn exec_target_receives_default_sigpipe_disposition() {
     job.reap().unwrap();
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test]
 async fn setup_failure_keeps_every_target_behind_the_launch_barrier() {
     use rill_system::plan::Redirect;
     let directory = tempfile::tempdir().unwrap();
@@ -141,7 +158,7 @@ async fn setup_failure_keeps_every_target_behind_the_launch_barrier() {
     assert!(job.group().is_none());
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test]
 async fn glob_worker_keeps_directory_identity_across_rename_and_path_replacement() {
     let directory = tempfile::tempdir().unwrap();
     let original = directory.path().join("[base]*");
@@ -168,7 +185,7 @@ async fn glob_worker_keeps_directory_identity_across_rename_and_path_replacement
         drain(job.stderr.take()),
         job.wait()
     );
-    assert_eq!(state.unwrap(), State::Finished);
+    assert_eq!(state.unwrap(), WaitOutcome::Finished);
     assert_eq!(stdout, b"kept\0");
     assert_eq!(stderr, b"");
     assert_eq!(

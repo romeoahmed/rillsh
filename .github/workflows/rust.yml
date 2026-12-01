@@ -7,8 +7,12 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
 
 permissions:
   contents: read
@@ -23,9 +27,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      - run: rustup update stable --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -38,9 +40,8 @@ jobs:
         if: runner.os == 'Linux'
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo bench --workspace --no-run --locked
+      - run: cargo bench --workspace --bench '*' --locked -- --test
       - name: Install and exercise the embedded library outside the checkout
-        shell: bash
         run: |
           cargo install --path crates/rillsh --locked --root "$RUNNER_TEMP/rill-install"
           cd "$RUNNER_TEMP"
@@ -48,81 +49,58 @@ jobs:
 
   grammar:
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: crates/tree-sitter-rill
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup update stable --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo install tree-sitter-cli --version 0.27.2 --locked
-      - run: tree-sitter generate --js-runtime native
-        working-directory: crates/tree-sitter-rill
-      - run: git diff --exit-code -- crates/tree-sitter-rill/src
+      - name: Install the locked Tree-sitter CLI
+        run: |
+          parser=$(cargo pkgid --locked -p tree-sitter)
+          cargo install --locked "tree-sitter-cli@${parser##*@}"
+      - name: Check regenerated parser sources
+        run: |
+          tree-sitter generate --js-runtime native
+          git add -- src
+          git diff --cached --exit-code -- src
       - run: tree-sitter test
-        working-directory: crates/tree-sitter-rill
 
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      AFL_NO_UI: "1"
-      AFL_EXIT_ON_SEED_ISSUES: "1"
+    defaults:
+      run:
+        working-directory: fuzz
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      - run: rustup update stable --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: fuzz -> target
+          workspaces: fuzz
           # cargo-afl installs runtime data outside Cargo's cache; install both together.
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
-      - run: cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings
-      - run: cargo install cargo-afl --version '~0.18' --locked
-      - run: cargo afl build --manifest-path fuzz/Cargo.toml --locked
-      - name: Configure the ephemeral fuzz runner
-        run: cargo afl system-config
-      - name: Run bounded campaigns
-        shell: bash
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Install the locked AFL driver
         run: |
-          mkdir -p "$RUNNER_TEMP/fuzz-findings"
-          for corpus in fuzz/corpus/*; do
-            target="${corpus##*/}"
-            min=1
-            max=8192
-            case "$target" in
-              producer) max=3 ;;
-              evaluation) max=128 ;;
-              equality) min=2; max=74 ;;
-              lines) min=2; max=4096 ;;
-            esac
-            cargo afl fuzz -i "$corpus" -o "$RUNNER_TEMP/fuzz-findings/$target" -V 30 -g "$min" -G "$max" -- "fuzz/target/debug/$target"
-          done
-      - name: Reject saved failures
-        shell: bash
-        run: |
-          for finding in "$RUNNER_TEMP"/fuzz-findings/*/default/{crashes,hangs}/id*; do
-            if [[ -f "$finding" ]]; then
-              echo "Fuzz failure: $finding"
-              exit 1
-            fi
-          done
-      # AFL filenames contain colons, which artifact uploads reject outside a tarball.
-      - name: Archive fuzz findings
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          if [[ -d "$RUNNER_TEMP/fuzz-findings" ]]; then
-            tar -czf "$RUNNER_TEMP/fuzz-findings.tar.gz" -C "$RUNNER_TEMP" fuzz-findings
-          fi
+          afl=$(cargo pkgid --locked -p afl)
+          cargo install --locked "cargo-afl@${afl##*@}"
+      - run: cargo afl build --locked
+      - run: cargo afl system-config
+      - id: campaigns
+        name: Run bounded AFL campaigns
+        run: bash smoke.sh "$RUNNER_TEMP/fuzz-findings"
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.campaigns.outcome != 'skipped' }}
         with:
-          path: ${{ runner.temp }}/fuzz-findings.tar.gz
-          archive: false
-          if-no-files-found: ignore
+          name: fuzz-findings
+          path: ${{ runner.temp }}/fuzz-findings
+          if-no-files-found: error
           retention-days: 7

@@ -24,28 +24,25 @@ pub fn argument(stage: &mut Stage, value: Value<'_>, stage_index: usize) -> Resu
     stage.argv.push(arg);
     Ok(())
 }
-pub fn redirect(
+pub fn redirect<'gc>(
     kind: rill_syntax::token::Redirect,
-    value: Option<Value<'_>>,
+    operand: impl FnOnce() -> Value<'gc>,
 ) -> Result<Redirect, Error> {
     use rill_syntax::token::Redirect as Syntax;
-    if kind == Syntax::ErrorToOutput {
-        return Ok(Redirect::ErrorToOutput);
-    }
-    let path = super::native_path(value.expect("file redirect has an operand"))?.to_path_buf();
+    let path = || super::native_path(operand()).map(std::path::Path::to_path_buf);
     Ok(match kind {
-        Syntax::Input => Redirect::Read(path),
+        Syntax::Input => Redirect::Read(path()?),
         Syntax::Output | Syntax::Append => Redirect::Write {
             stream: rill_system::plan::Output::Stdout,
-            path,
+            path: path()?,
             append: kind == Syntax::Append,
         },
         Syntax::ErrorOutput | Syntax::ErrorAppend => Redirect::Write {
             stream: rill_system::plan::Output::Stderr,
-            path,
+            path: path()?,
             append: kind == Syntax::ErrorAppend,
         },
-        Syntax::ErrorToOutput => unreachable!("descriptor duplication handled first"),
+        Syntax::ErrorToOutput => Redirect::ErrorToOutput,
     })
 }
 pub fn apply<'gc>(
@@ -98,7 +95,7 @@ pub fn apply<'gc>(
         ("redirect", [Value::String(kind), path, Value::Plan(original)]) => {
             use rill_syntax::token::Redirect as Kind;
             let kind = redirect_kind(kind)?;
-            let redirect = redirect(kind, Some(*path))?;
+            let redirect = redirect(kind, || *path)?;
             let mut plan = original.0.clone();
             let stage = if kind == Kind::Input {
                 plan.stages.first_mut()

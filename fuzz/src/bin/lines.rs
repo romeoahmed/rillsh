@@ -5,17 +5,13 @@ fn expected(data: &[u8], limit: usize, binary: bool) -> Result<Vec<&[u8]>, &'sta
     let delimiter = if binary { 0 } else { b'\n' };
     data.split_inclusive(|byte| *byte == delimiter)
         .map(|record| {
-            let terminated = record.last() == Some(&delimiter);
-            let line = if terminated {
-                &record[..record.len() - 1]
-            } else {
-                record
-            };
+            let terminated = record.strip_suffix(&[delimiter]);
+            let line = terminated.unwrap_or(record);
             if line.len() > limit {
                 return Err("LimitExceeded");
             }
-            let line = if terminated && !binary {
-                line.strip_suffix(b"\r").unwrap_or(line)
+            let line = if terminated.is_some() && !binary {
+                line.trim_suffix(b"\r")
             } else {
                 line
             };

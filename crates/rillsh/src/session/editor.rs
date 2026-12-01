@@ -2,7 +2,7 @@
 use super::Session;
 use rill_runtime::Error;
 use rill_system::{
-    job::{Job, LaunchMode, State, Termination},
+    job::{Job, LaunchMode, Termination, WaitOutcome},
     plan::{Plan, Stage},
 };
 use std::{ffi::CString, os::unix::ffi::OsStrExt};
@@ -45,17 +45,14 @@ impl Session {
         let result = self.edit_job(&mut job).await;
         let cleanup = job.cancel().await;
         let restored = self.terminal().restore();
-        let mut error = result.err();
-        for failure in [cleanup, restored].into_iter().filter_map(Result::err) {
-            if let Some(primary) = &mut error {
-                primary.notes.push(failure.to_string());
-            } else {
-                error = Some(failure.into());
-            }
-        }
-        if let Some(error) = error {
-            return Err(error);
-        }
+        Error::combine(
+            result.err().into_iter().chain(
+                [cleanup, restored]
+                    .into_iter()
+                    .filter_map(Result::err)
+                    .map(Error::from),
+            ),
+        )?;
         tokio::task::spawn_blocking(move || {
             // Editors may replace the file atomically; reopen its name after successful exit.
             rill_system::source::Directory::open(directory.path())?
@@ -77,11 +74,10 @@ impl Session {
                 result = job.wait() => result?,
                 _ = self.interrupt.recv() => return Err(Error::cancelled("editing cancelled")),
                 () = super::stop_event(&mut self.stop) => {
-                    job.signal(rustix::process::Signal::STOP)?;
-                    job.wait().await?
+                    job.suspend().await?
                 }
             };
-            if state == State::Finished {
+            if state == WaitOutcome::Finished {
                 if job.interrupted() {
                     return Err(Error::cancelled("editing cancelled"));
                 }

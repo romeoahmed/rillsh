@@ -2,7 +2,9 @@
 use reedline::{
     Completer, CompletionOrigin, CompletionResult, CompletionStatus, Span, Suggestion, Suggestions,
 };
-use rill_syntax::completion::{PathQuery, Query, path_query, query};
+use rill_syntax::completion::{
+    MAX_CANDIDATES, MAX_RESULT_BYTES, PathQuery, Query, path_query, query,
+};
 use std::collections::BTreeMap;
 use tokio::sync::{mpsc, oneshot};
 
@@ -130,11 +132,11 @@ impl Completer for Completion {
                 .into_iter()
                 .map(|name| (name, "Local binding".into())),
         );
-        let mut remaining = 1024_usize * 1024;
+        let mut remaining = MAX_RESULT_BYTES;
         *lookup = Lookup::Ready(
             candidates
                 .into_iter()
-                .take(200)
+                .take(MAX_CANDIDATES)
                 .map(|(mut value, kind)| {
                     let display_override = pending.paths.then(|| {
                         rill_syntax::token::lex(&value)
@@ -186,25 +188,34 @@ impl Completer for Completion {
 mod tests {
     use super::*;
 
-    #[test]
-    fn retained_text_budget_includes_path_labels() {
+    fn path_suggestions(
+        line: &str,
+        cursor: usize,
+        candidates: Vec<(String, String)>,
+    ) -> CompletionResult {
         let (sender, mut receiver) = mpsc::channel(1);
         let mut completion = Completion::new(sender);
-        let line = "^cat file";
-        assert!(completion.complete(line, line.len()).is_pending());
+        assert!(completion.complete(line, cursor).is_pending());
         assert_eq!(completion.poll_completion(), CompletionStatus::Pending);
-        receiver.try_recv().unwrap().respond(
-            (0..200)
-                .map(|index| {
-                    (
-                        format!("\"file_{index:03}_{}\"", "x".repeat(4000)),
-                        "Path".into(),
-                    )
-                })
-                .collect(),
-        );
+        let request = receiver.try_recv().unwrap();
+        assert!(matches!(request.target, Target::Paths(_)));
+        request.respond(candidates);
         assert_eq!(completion.poll_completion(), CompletionStatus::Ready);
-        let result = completion.complete(line, line.len());
+        completion.complete(line, cursor)
+    }
+
+    #[test]
+    fn retained_text_budget_includes_path_labels() {
+        let line = "^cat file";
+        let candidates = (0..200)
+            .map(|index| {
+                (
+                    format!("\"file_{index:03}_{}\"", "x".repeat(4000)),
+                    "Path".into(),
+                )
+            })
+            .collect();
+        let result = path_suggestions(line, line.len(), candidates);
         assert!((1..200).contains(&result.suggestions().len()));
         let retained: usize = result
             .suggestions()
@@ -267,16 +278,7 @@ mod tests {
                 true,
             ),
         ] {
-            let (sender, mut receiver) = mpsc::channel(1);
-            let mut completion = Completion::new(sender);
-            assert!(completion.complete(line, cursor).is_pending());
-            assert_eq!(completion.poll_completion(), CompletionStatus::Pending);
-            receiver
-                .try_recv()
-                .unwrap()
-                .respond(vec![(candidate.into(), kind.into())]);
-            assert_eq!(completion.poll_completion(), CompletionStatus::Ready);
-            let result = completion.complete(line, cursor);
+            let result = path_suggestions(line, cursor, vec![(candidate.into(), kind.into())]);
             let [suggestion] = result.suggestions() else {
                 panic!("one candidate")
             };

@@ -166,7 +166,7 @@ async fn run(options: Options) -> u8 {
             return 1;
         }
     };
-    if is_interactive {
+    let Some(input) = input else {
         let code = interactive(&mut session, &options).await;
         if let Err(error) = session.shutdown(false).await {
             report_error(
@@ -176,12 +176,12 @@ async fn run(options: Options) -> u8 {
             return 1;
         }
         return code;
-    }
+    };
     let Source {
         name,
         text: source,
         directory,
-    } = input.expect("noninteractive source is loaded before signal registration");
+    } = input;
     let module = match rill_syntax::parse(&name, &source) {
         Ok(module) => module,
         Err(errors) => {
@@ -263,6 +263,8 @@ fn inspect_source(options: &Options) -> u8 {
         }
     }
 }
+const SOURCE_LIMIT: usize = 16 * 1024 * 1024;
+
 struct Source {
     name: String,
     text: String,
@@ -278,7 +280,7 @@ fn source(options: &Options) -> io::Result<Source> {
     } else {
         (
             "<stdin>",
-            rill_system::source::read_utf8(io::stdin(), 16 * 1024 * 1024)?,
+            rill_system::source::read_utf8(io::stdin(), SOURCE_LIMIT)?,
         )
     };
     Ok(Source {
@@ -291,7 +293,7 @@ fn read_source_file(path: &std::path::Path) -> io::Result<Source> {
     let mut file = Directory::open(std::path::Path::new("."))?.source(path)?;
     Ok(Source {
         name: path.to_string_lossy().into_owned(),
-        text: file.read(16 * 1024 * 1024)?,
+        text: file.read(SOURCE_LIMIT)?,
         directory: Some(file.directory),
     })
 }

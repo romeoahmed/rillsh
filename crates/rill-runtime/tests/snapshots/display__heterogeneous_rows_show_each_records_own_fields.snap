@@ -1,0 +1,8 @@
+---
+source: crates/rill-runtime/tests/display.rs
+expression: 'render_table(r#"[{name: "first"}, {name: "second", size: 42}]"#)'
+---
+# │ value
+──┼───────────────────────────
+0 │ {name: "first"}
+1 │ {name: "second", size: 42}

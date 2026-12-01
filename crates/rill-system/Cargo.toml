@@ -20,7 +20,6 @@ tokio = { workspace = true, features = [
 rustix = { workspace = true, features = [
   "event",
   "fs",
-  "pipe",
   "process",
   "stdio",
   "termios",

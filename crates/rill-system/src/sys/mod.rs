@@ -4,7 +4,7 @@ use std::{
     ffi::{CStr, CString},
     io,
     mem::MaybeUninit,
-    os::fd::{AsRawFd, BorrowedFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
 };
 use tokio::io::unix::AsyncFd;
 
@@ -89,20 +89,15 @@ pub fn spawn(
 ) -> io::Result<Pid> {
     // dup2(fd, fd) leaves CLOEXEC intact on Darwin. Use distinct owned sources
     // so the standard dup2 action establishes inheritance on both platforms.
-    let inherited = duplicates
-        .iter()
-        .map(|(source, target)| {
-            (source.as_raw_fd() == *target)
-                .then(|| rustix::io::fcntl_dupfd_cloexec(*source, 3))
-                .transpose()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     let mut actions = Actions::new()?;
-    for ((source, target), inherited) in duplicates.iter().zip(&inherited) {
-        actions.duplicate(
-            inherited.as_ref().map_or(*source, std::os::fd::AsFd::as_fd),
-            *target,
-        )?;
+    let mut inherited = Vec::new();
+    for &(source, target) in duplicates {
+        if source.as_raw_fd() == target {
+            let copy = inherited.push_mut(source.try_clone_to_owned()?);
+            actions.duplicate(copy.as_fd(), target)?;
+        } else {
+            actions.duplicate(source, target)?;
+        }
     }
     let attributes = Attributes::new(group)?;
     let argv = pointers(argv);
@@ -151,17 +146,8 @@ pub fn exec(program: &CStr, argv: &[CString]) -> io::Error {
 /// The coordinator creates pipes and spawns children serially, with no await between
 /// Apple's pipe and fcntl calls. No other Rill thread launches subprocesses.
 pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    #[cfg(target_os = "linux")]
-    {
-        Ok(rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let (read, write) = rustix::pipe::pipe()?;
-        rustix::io::fcntl_setfd(&read, rustix::io::FdFlags::CLOEXEC)?;
-        rustix::io::fcntl_setfd(&write, rustix::io::FdFlags::CLOEXEC)?;
-        Ok((read, write))
-    }
+    let (read, write) = io::pipe()?;
+    Ok((read.into(), write.into()))
 }
 
 pub fn readiness(fd: OwnedFd) -> io::Result<AsyncFd<OwnedFd>> {

@@ -68,7 +68,6 @@ pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::token::lex;
     #[test]
     fn formatting_keeps_comments_and_statement_boundaries() {
         let source = "do {\n\t# explain\n let x = [\n 1,\n2\n ]\nx\n}\n# final";
@@ -84,26 +83,5 @@ mod tests {
             format(source).unwrap(),
             "do {\n  let x = 'one \r\n  two' + 'three  \n  four'\n  x\n}\n"
         );
-    }
-    #[test]
-    fn formatting_is_idempotent_and_preserves_literals_comments_and_tokens() {
-        for source in [
-            "do {\nlet x = [\n1,\n2\n]\nx\n}\n",
-            "# explanation\n[1, 2]\n  |> map { x =>\n  x + 1\n}  \n",
-            "let value = \"first\n   second  \nthird\"\nvalue",
-            "^printf '%s' 'two words'\n",
-        ] {
-            let formatted = format(source).unwrap();
-            assert_eq!(format(&formatted).unwrap(), formatted);
-            let kinds = |source: &str| {
-                lex(source)
-                    .unwrap()
-                    .into_iter()
-                    .filter(|token| token.kind != Kind::Newline)
-                    .map(|token| token.kind)
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(kinds(source), kinds(&formatted));
-        }
     }
 }

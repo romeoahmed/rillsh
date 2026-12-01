@@ -1,6 +1,6 @@
 ---
 source: crates/rillsh/tests/diagnostics.rs
-expression: "diagnostic(r#\"produce {\n  acquire: { () => 0 },\n  step: { _ => raise (error \"StepFailure\" \"cannot produce a value\") },\n  release: { _ _ => raise (error \"ReleaseFailure\" \"cannot finish cleanup\") }\n} |> collect\"#)"
+expression: "diagnostic(r#\"seq.produce {\n  acquire: { () => 0 },\n  step: { _ => raise (error \"StepFailure\" \"cannot produce a value\") },\n  release: { _ _ => raise (error \"ReleaseFailure\" \"cannot finish cleanup\") }\n} |> collect\"#)"
 ---
 Error: StepFailure
    ╭─[ <command>:3:16 ]

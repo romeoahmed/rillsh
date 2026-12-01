@@ -1,32 +1,30 @@
 # Fuzzing
 
-The six AFL++ targets share a lockfile in this workspace. Run the commands below
-from the repository root. Each saved input can be replayed independently.
+The Linux `fuzz` job in the [Rust workflow](../.github/workflows/rust.yml)
+builds all six targets with the locked AFL driver and runs each for 30 seconds.
+The job fails on faulty seeds, saved crashes or hangs. Its `fuzz-findings`
+artifact contains queues, findings and AFL statistics for seven days.
 
-## Build, run and replay
+## Replay a finding
 
-Install the [cargo-afl prerequisites](https://github.com/rust-fuzz/afl.rs), then build
-the instrumented targets and replay a JSON seed.
-
-```sh
-cargo install cargo-afl --version '~0.18' --locked
-cargo afl build --manifest-path fuzz/Cargo.toml --locked
-fuzz/target/debug/json < fuzz/corpus/json/generated
-```
-
-On a host configured for AFL++, run a one-minute syntax campaign with:
+On a host with the [cargo-afl prerequisites](https://github.com/rust-fuzz/afl.rs),
+build from `fuzz/` and pass a saved input to its target on standard input.
+The following commands replay the generated-document JSON seed.
 
 ```sh
-mkdir -p fuzz/target/findings
-cargo afl fuzz -i fuzz/corpus/syntax -o fuzz/target/findings/syntax -V 60 -g 1 -G 8192 -- fuzz/target/debug/syntax
+afl=$(cargo pkgid --locked -p afl)
+cargo install --locked "cargo-afl@${afl##*@}"
+cargo afl build --locked
+target/debug/json < corpus/json/generated
 ```
 
-For another target, change the binary, input and output directories, and size range.
-CI uses the following input sizes.
+Keep a minimized finding as a regression through the affected public API.
 
 ## How the inputs are interpreted
 
 - **Syntax (1–8192 bytes).** UTF-8 source exercises highlighting, completion and parsing.
+  Local completions must match the typed prefix. A field query may return only its
+  shadowing local receiver.
   Valid programs are formatted twice and lowered. Formatting must preserve tokens and
   interior newlines and give the same result on the second pass. For non-UTF-8 input
   up to 256 bytes, a generated path expression must reproduce its bytes or reject NUL.
@@ -36,9 +34,10 @@ CI uses the following input sizes.
 - **Evaluation (1–128 bytes).** Complete byte pairs form signed little-endian integers.
   A curried function sums their squares. The result must match integer arithmetic even
   when the harness parks the entry, collects it and runs another entry before resuming.
-- **Producer (1–3 bytes).** The first two bytes give supply and demand modulo 32.
+- **Producer (1–4 bytes).** The first two bytes give supply and demand modulo 32.
   Missing demand is zero. A third byte can select a step that raises, including the
-  step that would report exhaustion. The harness checks the sum, acquisition and
+  step that would report exhaustion. An optional fourth byte selects 1–32 VM steps
+  per quantum (default 16). The harness checks the sum, acquisition and
   release trace, last state and close reason against the requested demand.
 - **Lines (2–4096 bytes).** The first byte selects a chunk size of 1–17 and its high
   bit selects NUL records or UTF-8 lines. The second sets a record limit of 0–64 bytes.
@@ -48,8 +47,3 @@ CI uses the following input sizes.
   describe two acyclic graphs. Equality must agree with independently expanded trees
   in both operand orders, even with reordered fields or shared children. A reachable
   function must raise TypeError.
-
-Linux CI sets `AFL_EXIT_ON_SEED_ISSUES=1` and checks the findings directories for saved
-crashes and hangs after each campaign job. A completed run can still have findings.
-Keep local results under `fuzz/target/`. Minimize a failing input, replay it and add
-a regression that exercises the same behavior through its normal API.

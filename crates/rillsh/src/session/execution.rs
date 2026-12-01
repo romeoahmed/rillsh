@@ -5,7 +5,7 @@ use rill_runtime::{
     host::{Response, RunMode},
 };
 use rill_system::{
-    job::{Job, LaunchMode, State, read_chunk},
+    job::{Job, LaunchMode, WaitOutcome, read_chunk},
     plan::Plan,
 };
 use std::{
@@ -115,12 +115,11 @@ impl Running {
             self.stderr.drain(self.limit, &self.retained),
             async {
                 match self.job.wait().await? {
-                    State::Finished => Ok(()),
-                    State::Stopped => Err(io::Error::new(
+                    WaitOutcome::Finished => Ok(()),
+                    WaitOutcome::Stopped => Err(io::Error::new(
                         io::ErrorKind::WouldBlock,
                         "foreground job stopped",
                     )),
-                    State::Running => unreachable!("wait returns a settled state"),
                 }
             }
         )
@@ -128,8 +127,7 @@ impl Running {
     }
 
     pub async fn suspend(&mut self, terminal: &rill_system::terminal::Terminal) -> io::Result<()> {
-        self.job.signal(rustix::process::Signal::STOP)?;
-        self.job.wait().await?;
+        self.job.suspend().await?;
         if !self.output.captures() {
             self.modes = Some(terminal.modes()?);
         }

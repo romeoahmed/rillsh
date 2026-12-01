@@ -2,6 +2,14 @@
 use crate::token::{Kind, Span, lex};
 use std::fmt::Write;
 
+/// Maximum number of suggestions in a completion reply.
+pub const MAX_CANDIDATES: usize = 200;
+/// Total byte budget for the insertion text, labels and descriptions of a reply.
+pub const MAX_RESULT_BYTES: usize = 1024 * 1024;
+
+const MAX_SOURCE_BYTES: usize = 1024 * 1024;
+const NAME_MARKER: &str = "rill_completion_marker";
+
 /// A name completion at the cursor. For `fs.read`, the parent is `fs` and the prefix is `read`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Query {
@@ -24,7 +32,7 @@ pub struct PathQuery {
 #[must_use]
 pub fn path_query(source: &str, cursor: usize) -> Option<PathQuery> {
     const MARKER: &str = "rill_path_completion_marker";
-    if source.len() > 1024 * 1024 {
+    if source.len() > MAX_SOURCE_BYTES {
         return None;
     }
     let before = source.get(..cursor)?;
@@ -121,14 +129,13 @@ pub fn path_source(bytes: &[u8], command: bool) -> String {
 /// Commands, comments, strings and computed receivers are deliberately excluded.
 #[must_use]
 pub fn query(source: &str, cursor: usize) -> Option<Query> {
-    const MARKER: &str = "rill_completion_marker";
-    if source.len() > 1024 * 1024 {
+    if source.len() > MAX_SOURCE_BYTES {
         return None;
     }
     let before = source.get(..cursor)?;
     // The marker asks the contextual lexer which language mode owns the cursor,
     // including empty prefixes, command substitutions and unfinished expressions.
-    let probe = format!("{before}{MARKER}");
+    let probe = format!("{before}{NAME_MARKER}");
     let mut tokens = lex(&probe).ok()?;
     let target = tokens.pop()?;
     if !matches!(target.kind, Kind::Name(_)) || target.span.end != probe.len() {
@@ -187,56 +194,53 @@ impl Query {
         };
         // Insert an expression even at an empty cursor, so later declarations cannot
         // leak into its scope. Keep the suffix for mutually recursive function groups.
-        let prefix = format!("{before}rill_completion_marker");
-        let probe = format!("{prefix}{after}");
-        let module = crate::parse("<completion>", &probe).or_else(|_| {
-            let mut repaired = prefix;
+        let mut probe = format!("{before}{NAME_MARKER}{after}");
+        let module = crate::parse("<completion>", &probe).ok().or_else(|| {
+            probe.truncate(before.len() + NAME_MARKER.len());
             let mut closers = Vec::new();
-            if let Ok(tokens) = lex(&repaired) {
-                for token in tokens {
-                    match token.kind {
-                        Kind::OpenBrace => closers.push('}'),
-                        Kind::OpenList => closers.push(']'),
-                        Kind::OpenParen => closers.push(')'),
-                        Kind::CloseBrace | Kind::CloseList | Kind::CloseParen => {
-                            closers.pop();
-                        }
-                        _ => {}
+            for token in lex(&probe).ok()? {
+                match token.kind {
+                    Kind::OpenBrace => closers.push('}'),
+                    Kind::OpenList => closers.push(']'),
+                    Kind::OpenParen => closers.push(')'),
+                    Kind::CloseBrace | Kind::CloseList | Kind::CloseParen => {
+                        closers.pop();
                     }
+                    _ => {}
                 }
             }
-            repaired.extend(closers.into_iter().rev());
-            crate::parse("<completion>", &repaired)
+            probe.extend(closers.into_iter().rev());
+            crate::parse("<completion>", &probe).ok()
         });
-        let Ok(module) = module else {
+        let Some(module) = module else {
             return Vec::new();
         };
         let mut names = Vec::new();
         local_statements(&module, &module.statements, self.span.start, &mut names);
-        names.retain(|name| {
+        names.retain(|&name| {
             name != "_"
                 && self
                     .parents
                     .first()
                     .map_or_else(|| name.starts_with(&self.prefix), |root| name == root)
         });
-        names.sort();
+        names.sort_unstable();
         names.dedup();
-        names
+        names.into_iter().map(str::to_owned).collect()
     }
 }
-fn local_statements(
-    module: &crate::ast::Module,
-    statements: &[crate::ast::Statement],
+fn local_statements<'a>(
+    module: &'a crate::ast::Module,
+    statements: &'a [crate::ast::Statement],
     cursor: usize,
-    names: &mut Vec<String>,
+    names: &mut Vec<&'a str>,
 ) {
     use crate::ast::Statement;
     for statement in statements {
         match statement {
             Statement::Let(pattern, value) => {
                 if module.expression(*value).span.end <= cursor {
-                    pattern.visit_bindings(&mut |name| names.push(name.to_owned()));
+                    pattern.visit_bindings(&mut |name| names.push(name));
                 } else {
                     local_expression(module, *value, cursor, names);
                     break;
@@ -255,13 +259,13 @@ fn local_statements(
                 {
                     break;
                 }
-                names.extend(functions.iter().map(|function| function.name.clone()));
+                names.extend(functions.iter().map(|function| function.name.as_str()));
                 if let Some(function) = functions
                     .iter()
                     .find(|function| module.expression(function.body).span.contains(&cursor))
                 {
                     for parameter in &function.parameters {
-                        parameter.visit_bindings(&mut |name| names.push(name.to_owned()));
+                        parameter.visit_bindings(&mut |name| names.push(name));
                     }
                     local_expression(module, function.body, cursor, names);
                     break;
@@ -281,16 +285,16 @@ fn local_statements(
             }
             Statement::Struct(name, _)
             | Statement::Enum(name, _)
-            | Statement::Import { name, .. } => names.push(name.clone()),
+            | Statement::Import { name, .. } => names.push(name),
             Statement::Export(_) => {}
         }
     }
 }
-fn local_expression(
-    module: &crate::ast::Module,
+fn local_expression<'a>(
+    module: &'a crate::ast::Module,
     id: crate::ast::ExprId,
     cursor: usize,
-    names: &mut Vec<String>,
+    names: &mut Vec<&'a str>,
 ) {
     use crate::ast::ExprKind;
     let expression = module.expression(id);
@@ -304,9 +308,9 @@ fn local_expression(
             parameters,
             body,
         } => {
-            names.extend(name.iter().cloned());
+            names.extend(name.as_deref());
             for parameter in parameters {
-                parameter.visit_bindings(&mut |name| names.push(name.to_owned()));
+                parameter.visit_bindings(&mut |name| names.push(name));
             }
             local_expression(module, *body, cursor, names);
         }
@@ -318,8 +322,7 @@ fn local_expression(
                         .guard
                         .is_some_and(|guard| module.expression(guard).span.contains(&cursor))
                 {
-                    arm.pattern
-                        .visit_bindings(&mut |name| names.push(name.to_owned()));
+                    arm.pattern.visit_bindings(&mut |name| names.push(name));
                     if let Some(guard) = arm.guard {
                         local_expression(module, guard, cursor, names);
                     }
@@ -335,7 +338,6 @@ fn local_expression(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::strategy::Strategy;
 
     #[test]
     fn path_literals_preserve_quotes_and_control_characters() {
@@ -477,8 +479,7 @@ mod tests {
     proptest::proptest! {
         #[test]
         fn generated_path_literals_round_trip_arbitrary_unicode(
-            text in proptest::collection::vec(proptest::char::any(), 0..128)
-                .prop_map(|characters| characters.into_iter().collect::<String>()),
+            text in "(?s).{0,127}",
         ) {
             let literal = path_source(text.as_bytes(), false);
             let tokens = lex(&literal).unwrap();
@@ -490,18 +491,19 @@ mod tests {
         }
 
         #[test]
-        fn arbitrary_source_and_cursor_never_split_a_unicode_scalar(
-            chars in proptest::collection::vec(proptest::char::any(), 0..256),
-            offset in proptest::prelude::any::<usize>(),
+        fn completion_spans_cover_the_whole_field_at_every_cursor(
+            text in "(?s).{0,64}",
+            field in "[a-z][a-z0-9_]{0,31}",
+            offset: proptest::sample::Index,
         ) {
-            let source: String = chars.into_iter().collect();
-            let cursor = offset % (source.len() + 1);
-            if let Some(query) = query(&source, cursor) {
-                proptest::prop_assert!(query.span.start <= cursor && cursor <= query.span.end);
-                proptest::prop_assert!(source.is_char_boundary(query.span.start));
-                proptest::prop_assert!(source.is_char_boundary(query.span.end));
-                proptest::prop_assert_eq!(&source[query.span.start..cursor], query.prefix);
-            }
+            let literal = path_source(text.as_bytes(), false);
+            let before = format!("{literal}; record.");
+            let source = format!("{before}{field} + 1");
+            let prefix_len = offset.index(field.len() + 1);
+            let query = query(&source, before.len() + prefix_len).unwrap();
+            proptest::prop_assert_eq!(query.parents, ["record"]);
+            proptest::prop_assert_eq!(query.span, before.len()..before.len() + field.len());
+            proptest::prop_assert_eq!(query.prefix, &field[..prefix_len]);
         }
     }
 }

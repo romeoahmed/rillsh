@@ -1,8 +1,11 @@
 //! Prepared evaluation excludes parsing and engine setup; source-to-result includes both.
 //! Constructor workloads isolate shape validation and ordered payload construction.
+mod support;
+
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use rill_runtime::{Engine, Progress, value::Value};
+use rill_runtime::{Engine, value::Value};
 use rill_syntax::parse;
+use support::{finish, prepared};
 
 const SOURCE: &str = r"
 let count = rec { loop n total =>
@@ -11,32 +14,16 @@ let count = rec { loop n total =>
 count 1000 0
 ";
 
-fn finish(engine: &mut Engine) {
-    loop {
-        match engine.step(1024).unwrap() {
-            Progress::Complete => break,
-            Progress::Yielded => {}
-            Progress::Waiting => panic!("pure benchmark requested host I/O"),
-        }
-    }
-}
-
 fn evaluation(c: &mut Criterion) {
     let module = parse("count", SOURCE).unwrap();
-    c.bench_function("evaluate/tail-calls", |b| {
-        b.iter_batched_ref(
-            || {
-                let mut engine = Engine::default();
-                engine.begin(&module).unwrap();
-                engine
-            },
-            |engine| {
-                finish(engine);
-                assert!(engine.inspect(|v| matches!(v, Value::Int(1000))));
-            },
-            BatchSize::SmallInput,
-        );
-    });
+    prepared(
+        c,
+        "evaluate/tail-calls",
+        Engine::default,
+        &[],
+        &module,
+        |value| matches!(value, Value::Int(1000)),
+    );
     c.bench_function("continuation/switch", |b| {
         b.iter_batched_ref(
             || {
@@ -52,7 +39,7 @@ fn evaluation(c: &mut Criterion) {
                 engine.suspend(1).unwrap();
                 engine.activate(2).unwrap();
             },
-            BatchSize::SmallInput,
+            BatchSize::LargeInput,
         );
     });
     c.bench_function("source-to-result/tail-calls", |b| {
@@ -64,36 +51,55 @@ fn evaluation(c: &mut Criterion) {
             assert!(engine.inspect(|v| matches!(v, Value::Int(1000))));
         });
     });
-    let mut metadata = Engine::standard().unwrap();
+}
+
+fn completion(c: &mut Criterion) {
+    let mut engine = Engine::standard().unwrap();
     let fields = (0..10_000)
         .map(|index| format!("field_{index:05}: {index}"))
         .collect::<Vec<_>>()
         .join(", ");
-    metadata
+    engine
         .begin(&parse("metadata", &format!("let namespace = {{{fields}}}")).unwrap())
         .unwrap();
-    finish(&mut metadata);
-    for (name, input) in [
-        ("completion/published", "ma"),
-        ("completion/wide-record", "namespace.field_09"),
+    finish(&mut engine);
+    for (benchmark, input, expected) in [
+        ("completion/published", "ma", "map"),
+        (
+            "completion/wide-record",
+            "namespace.field_09",
+            "field_09000",
+        ),
     ] {
         let query = rill_syntax::completion::query(input, input.len()).unwrap();
-        assert_ne!(metadata.complete(&query), []);
-        c.bench_function(name, |b| {
-            b.iter(|| metadata.complete(std::hint::black_box(&query)));
+        assert!(
+            engine
+                .complete(&query)
+                .iter()
+                .any(|(candidate, _)| candidate == expected)
+        );
+        c.bench_function(benchmark, |b| {
+            b.iter(|| engine.complete(std::hint::black_box(&query)));
         });
     }
+}
+
+fn session(c: &mut Criterion) {
     let mut session = Engine::standard().unwrap();
     let publication = parse(
         "publication",
         "let saved = do { let data = [40, 2]; { a b => a + b + data[0] } 0 }; ()",
     )
     .unwrap();
+    let invoke = parse("invoke", "saved 2").unwrap();
     c.bench_function("session/replace-partial", |b| {
         b.iter(|| {
             session.begin(&publication).unwrap();
             finish(&mut session);
         });
+        session.begin(&invoke).unwrap();
+        finish(&mut session);
+        assert!(session.inspect(|v| matches!(v, Value::Int(42))));
     });
     for count in [32, 4096] {
         let declarations = (0..count)
@@ -110,15 +116,10 @@ fn evaluation(c: &mut Criterion) {
             b.iter(|| {
                 session.begin(&read).unwrap();
                 finish(&mut session);
-                assert!(session.inspect(|v| matches!(v, Value::Int(0))));
             });
+            assert!(session.inspect(|v| matches!(v, Value::Int(0))));
         });
     }
-    pipelines(c);
-    json(c);
-    constructors(c);
-    record_patterns(c);
-    allocation(c);
 }
 
 fn json(c: &mut Criterion) {
@@ -127,24 +128,18 @@ fn json(c: &mut Criterion) {
         r#"let rows = range 0 1000 |> map { n => {name: "sample", data: [n, true, null]} } |> collect"#,
     ).unwrap();
     let encode = parse("json-encode", "to_json rows").unwrap();
-    c.bench_function("json/encode-records", |b| {
-        b.iter_batched_ref(
-            || {
-                let mut engine = Engine::standard().unwrap();
-                engine.begin(&fixture).unwrap();
-                finish(&mut engine);
-                engine.begin(&encode).unwrap();
-                engine
-            },
-            |engine| {
-                finish(engine);
-                assert!(engine.inspect(|value| matches!(value, Value::Bytes(bytes)
-                    if bytes.0.starts_with(br#"[{"name":"sample","data":[0,true,null]}"#)
-                        && bytes.0.ends_with(br#"{"name":"sample","data":[999,true,null]}]"#))));
-            },
-            BatchSize::LargeInput,
-        );
-    });
+    prepared(
+        c,
+        "json/encode-records",
+        || Engine::standard().unwrap(),
+        &[&fixture],
+        &encode,
+        |value| {
+            matches!(value, Value::Bytes(bytes)
+            if bytes.0.starts_with(br#"[{"name":"sample","data":[0,true,null]}"#)
+                && bytes.0.ends_with(br#"{"name":"sample","data":[999,true,null]}]"#))
+        },
+    );
 }
 
 fn allocation(c: &mut Criterion) {
@@ -166,22 +161,14 @@ repeat 1000"
         ),
     ] {
         let module = parse(name, &source).unwrap();
-        c.bench_function(name, |b| {
-            b.iter_batched_ref(
-                || {
-                    let mut engine = Engine::standard().unwrap();
-                    engine.begin(&module).unwrap();
-                    engine
-                },
-                |engine| {
-                    finish(engine);
-                    assert!(
-                        engine.inspect(|value| matches!(value, Value::Int(n) if n == expected))
-                    );
-                },
-                BatchSize::LargeInput,
-            );
-        });
+        prepared(
+            c,
+            name,
+            || Engine::standard().unwrap(),
+            &[],
+            &module,
+            |value| matches!(value, Value::Int(n) if n == expected),
+        );
     }
 }
 
@@ -199,24 +186,14 @@ fn record_patterns(c: &mut Criterion) {
             .join(", ");
         let declaration = parse("declaration", &format!("let row = {{{fields}}}")).unwrap();
         let application = parse("matching", &format!("let {{{pattern}}} = row; rest")).unwrap();
-        c.bench_function(&format!("match/record-rest/{width}"), |b| {
-            b.iter_batched_ref(
-                || {
-                    let mut engine = Engine::default();
-                    engine.begin(&declaration).unwrap();
-                    finish(&mut engine);
-                    engine.begin(&application).unwrap();
-                    engine
-                },
-                |engine| {
-                    finish(engine);
-                    assert!(engine.inspect(
-                        |value| matches!(value, Value::Record(fields) if fields.len() == width / 2)
-                    ));
-                },
-                BatchSize::LargeInput,
-            );
-        });
+        prepared(
+            c,
+            &format!("match/record-rest/{width}"),
+            Engine::default,
+            &[&declaration],
+            &application,
+            |value| matches!(value, Value::Record(fields) if fields.len() == width / 2),
+        );
     }
 }
 
@@ -241,24 +218,14 @@ fn constructors(c: &mut Criterion) {
         )
         .unwrap();
         let application = parse("construction", "Row fields").unwrap();
-        c.bench_function(&format!("construct/fields/{width}"), |b| {
-            b.iter_batched_ref(
-                || {
-                    let mut engine = Engine::default();
-                    engine.begin(&declaration).unwrap();
-                    finish(&mut engine);
-                    engine.begin(&application).unwrap();
-                    engine
-                },
-                |engine| {
-                    finish(engine);
-                    assert!(engine.inspect(
-                        |value| matches!(value, Value::Adt(value) if value.fields.len() == width)
-                    ));
-                },
-                BatchSize::LargeInput,
-            );
-        });
+        prepared(
+            c,
+            &format!("construct/fields/{width}"),
+            Engine::default,
+            &[&declaration],
+            &application,
+            |value| matches!(value, Value::Adt(value) if value.fields.len() == width),
+        );
         let pattern = names
             .iter()
             .rev()
@@ -271,25 +238,40 @@ fn constructors(c: &mut Criterion) {
             &format!("match row of {{ Row {{{pattern}}} => true }}"),
         )
         .unwrap();
-        c.bench_function(&format!("match/nominal-fields/{width}"), |b| {
-            b.iter_batched_ref(
-                || {
-                    let mut engine = Engine::default();
-                    for module in [&declaration, &row] {
-                        engine.begin(module).unwrap();
-                        finish(&mut engine);
-                    }
-                    engine.begin(&matching).unwrap();
-                    engine
-                },
-                |engine| {
-                    finish(engine);
-                    assert!(engine.inspect(|value| matches!(value, Value::Bool(true))));
-                },
-                BatchSize::LargeInput,
-            );
-        });
+        prepared(
+            c,
+            &format!("match/nominal-fields/{width}"),
+            Engine::default,
+            &[&declaration, &row],
+            &matching,
+            |value| matches!(value, Value::Bool(true)),
+        );
     }
+}
+
+fn stable_sort(c: &mut Criterion) {
+    let rows = parse("rows", "let rows = range 0 1000 |> collect |> reverse").unwrap();
+    let sort = parse("sort", "rows |> sort_by { n => rem n 10 }").unwrap();
+    let mut expected: Vec<_> = (0_i64..1000).rev().collect();
+    expected.sort_by_key(|n| n % 10);
+    prepared(
+        c,
+        "sort/prepared-equal-keys",
+        || Engine::standard().unwrap(),
+        &[&rows],
+        &sort,
+        |value| {
+            let Value::List(sorted) = value else {
+                return false;
+            };
+            let sorted = sorted.as_slice();
+            sorted.len() == expected.len()
+                && sorted
+                    .iter()
+                    .zip(expected)
+                    .all(|(value, n)| matches!(value, Value::Int(actual) if *actual == n))
+        },
+    );
 }
 
 fn pipelines(c: &mut Criterion) {
@@ -307,11 +289,6 @@ fn pipelines(c: &mut Criterion) {
         (
             "evaluate/json-roundtrip",
             "range 0 1000 |> collect |> to_json |> from_json |> sum",
-            499_500,
-        ),
-        (
-            "evaluate/stable-sort",
-            "range 0 1000 |> collect |> reverse |> sort_by identity |> sum",
             499_500,
         ),
         (
@@ -335,25 +312,26 @@ fn pipelines(c: &mut Criterion) {
         ),
     ] {
         let module = parse(name, source).unwrap();
-        c.bench_function(name, |b| {
-            b.iter_batched_ref(
-                || {
-                    let mut engine = Engine::standard().unwrap();
-                    engine.begin(&module).unwrap();
-                    engine
-                },
-                |engine| {
-                    finish(engine);
-                    assert!(
-                        engine.inspect(
-                            |value| matches!(value, Value::Int(value) if value == expected)
-                        )
-                    );
-                },
-                BatchSize::SmallInput,
-            );
-        });
+        prepared(
+            c,
+            name,
+            || Engine::standard().unwrap(),
+            &[],
+            &module,
+            |value| matches!(value, Value::Int(n) if n == expected),
+        );
     }
 }
-criterion_group!(benches, evaluation);
+criterion_group!(
+    benches,
+    evaluation,
+    completion,
+    session,
+    stable_sort,
+    pipelines,
+    json,
+    constructors,
+    record_patterns,
+    allocation
+);
 criterion_main!(benches);

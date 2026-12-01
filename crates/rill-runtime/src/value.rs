@@ -132,6 +132,21 @@ impl<'gc> Bindings<'gc> {
     }
 }
 impl<'gc> Closure<'gc> {
+    pub(crate) fn new(mc: &Mutation<'gc>, code: Rc<FunctionCode>) -> Gc<'gc, Self> {
+        Gc::new(
+            mc,
+            Self {
+                constants: code.body.cache(mc),
+                environment: Gc::new(
+                    mc,
+                    RefLock::new(crate::scope::Scope::new(&code.body.layouts[0])),
+                ),
+                parameter: 0,
+                arguments: None,
+                code,
+            },
+        )
+    }
     pub(crate) fn bind(
         &self,
         mc: &Mutation<'gc>,

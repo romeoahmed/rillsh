@@ -92,7 +92,8 @@ initialization.
 ## Process launch and I/O
 
 1. The coordinator takes the session directory and environment for the launch and
-   applies each stage's overrides. It creates pipes and starts a helper for each stage.
+   applies each stage's overrides. It creates intermediate pipes one at a time. After
+   spawning a helper, it retains only the read end needed by the following stage.
 2. The helpers join the process group, install their descriptors and apply redirects
    in order. Each reports readiness and waits at a gate. A terminal job also needs
    the coordinator to hand the controlling terminal to its group.

@@ -37,13 +37,14 @@ impl Output {
         while !self.bytes.is_empty() {
             match fd
                 .async_io(Interest::WRITABLE, |fd| {
-                    Ok(rustix::io::write(fd, &self.bytes)?)
+                    Ok(rustix::io::retry_on_intr(|| {
+                        rustix::io::write(fd, &self.bytes)
+                    })?)
                 })
                 .await
             {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(count) => self.bytes.advance(count),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
                     self.fd.take();
                     self.bytes = Bytes::new();

@@ -12,7 +12,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo test --workspace --release --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-cargo bench --workspace --no-run --locked
+cargo bench --workspace --bench '*' --locked -- --test
 ```
 
 During development, `cargo test -p rill-runtime --locked` exercises one crate.
@@ -21,12 +21,10 @@ terminal. Report which platform you ran them on. See the [testing guide](testing
 [grammar package](../crates/tree-sitter-rill/README.md) and [fuzz workspace](../fuzz/README.md)
 for fixtures and additional checks.
 
-The test profile inherits dev. Property/snapshot engines and their RNG/diff dependencies
+Property and snapshot tests and their RNG/diff dependencies
 use the optimization recommended by [Proptest](https://proptest-rs.github.io/proptest/proptest/tips-and-best-practices.html)
-and [Insta](https://insta.rs/docs/quickstart/#optional-faster-runs); project code retains
-debug checks. Release and bench use Cargo defaults. Change LTO, codegen units or
-optimization levels only with representative measurements. Preserve unwinding for
-owned-resource fallback cleanup.
+and [Insta](https://insta.rs/docs/quickstart/#optional-faster-runs). Project code retains
+debug checks. Release and bench use Cargo defaults.
 
 ## Code and dependencies
 
@@ -51,12 +49,14 @@ boundary:
 
 - Parsing includes grammar construction and AST release.
 - Prepared VM, equality, constructor and record-pattern workloads use
-  `iter_batched_ref` to exclude setup and engine destruction. Source-to-result includes
-  parsing, initialization and destruction.
+  `iter_batched_ref` with `LargeInput` batches of isolated engines. Each selected
+  workload checks its result once before timing. Setup and engine destruction are
+  untimed. Source-to-result includes parsing, initialization and destruction.
 - VM work includes quanta and GC pacing. Allocation workloads cover discarded cycles
-  and scalar materialization. Large fixtures use `BatchSize::LargeInput`.
-- JSON encoding uses prepared records; source-to-result pipelines also include data
-  construction and decoding.
+  and scalar materialization.
+- Stable sorting uses prepared integers with repeated keys and checks their order
+  against Rust's stable sort. JSON encoding uses prepared records. The JSON round-trip
+  workload includes data construction and decoding.
 - Completion measures lexical context, local scope recovery or prepared metadata.
   CLI pipelines include startup, embedded modules, I/O and cleanup; filesystem setup
   is untimed.
@@ -68,8 +68,8 @@ cargo bench -p rillsh --bench pipelines --locked -- --sample-size 10 --warm-up-t
 ```
 
 Measure without concurrent builds, tests or fuzzing. Record compiler, profile, input and
-sample settings under an ignored build directory. CI compiles the benchmarks. Compare timings on a consistent
-host and keep timing thresholds out of correctness tests.
+sample settings under an ignored build directory. CI exercises every Criterion workload
+in test mode. Collect performance baselines on a consistent host.
 
 ## Documentation
 
@@ -88,9 +88,9 @@ keep host-specific setup in ignored build directories.
 ## CI
 
 CI checks pull requests and pushes to `main`. Newer runs cancel superseded work.
-Linux and macOS run Clippy, debug and release tests, benchmark builds and an install
+Linux and macOS run Clippy, debug and release tests, benchmark smoke tests and an install
 check outside the checkout. Linux also checks formatting and rustdoc.
 
-The grammar job regenerates the parser and checks for a diff. The fuzz job installs
-cargo-afl with its matching runtime and checks saved findings after the campaigns.
-It archives findings separately from the build cache and retains them for seven days.
+The grammar and fuzz jobs install CLI versions from their respective Cargo lockfiles.
+The [grammar gate](../crates/tree-sitter-rill/README.md#regenerate-and-verify) verifies
+the generated parser. The [fuzz gate](../fuzz/README.md) runs all instrumented targets.

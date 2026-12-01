@@ -80,7 +80,7 @@ fn many_acknowledged_writes_preserve_exact_bytes_and_external_order() -> io::Res
     Ok(())
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test]
 async fn an_unused_output_helper_closes_without_releasing_its_gate() -> io::Result<()> {
     let mut writer = rill_system::writer::Writer::prepare(
         std::path::Path::new(env!("CARGO_BIN_EXE_rillsh")),

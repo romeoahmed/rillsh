@@ -128,22 +128,20 @@ impl Operation {
     }
 }
 fn poll_control(
+    cx: &mut std::task::Context<'_>,
     entry: &mut super::jobs::Entry,
     foreground: bool,
     started: &mut bool,
     terminal: Option<&rill_system::terminal::Terminal>,
 ) -> std::task::Poll<io::Result<()>> {
-    use rill_system::job::State;
+    use rill_system::job::WaitOutcome;
     use std::task::Poll;
-    let mut state = entry.job.poll()?;
-    if foreground && !*started && state != State::Finished {
+    if foreground && !*started && entry.job.try_wait()? != Some(WaitOutcome::Finished) {
         entry.foreground(terminal)?;
         *started = true;
-        state = entry.job.poll()?;
     }
-    match state {
-        State::Running => Poll::Pending,
-        State::Stopped if foreground => Poll::Ready(Err(io::Error::new(
+    match std::task::ready!(entry.job.poll_wait(cx))? {
+        WaitOutcome::Stopped if foreground => Poll::Ready(Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             "foreground job stopped",
         ))),
@@ -232,7 +230,7 @@ impl Operations {
                         started,
                     } => {
                         let entry = jobs.entries.get_mut(id).expect("retained controlled job");
-                        poll_control(entry, *foreground, started, terminal)
+                        poll_control(cx, entry, *foreground, started, terminal)
                     }
                 };
                 if let Poll::Ready(result) = result {
@@ -295,8 +293,7 @@ impl Operations {
                     started: true,
                 } => {
                     let entry = jobs.entries.get_mut(id).expect("attached foreground job");
-                    entry.job.signal(rustix::process::Signal::STOP)?;
-                    entry.job.wait().await?;
+                    entry.job.suspend().await?;
                     if let Some(terminal) = terminal {
                         entry.modes = Some(terminal.modes()?);
                     }
@@ -307,8 +304,7 @@ impl Operations {
                     {
                         run.suspend(terminal).await?;
                     } else {
-                        run.job.signal(rustix::process::Signal::STOP)?;
-                        run.job.wait().await?;
+                        run.job.suspend().await?;
                     }
                 }
                 Operation::Launch(launch) => {
@@ -387,7 +383,7 @@ impl Session {
                         .entries
                         .get_mut(&id)
                         .expect("controlled job remains in its session");
-                    if entry.job.poll()? == rill_system::job::State::Stopped {
+                    if entry.job.try_wait()? == Some(rill_system::job::WaitOutcome::Stopped) {
                         return Ok(Response::JobStopped);
                     }
                     if foreground && entry.job.interrupted() && !self.engine.cleaning() {

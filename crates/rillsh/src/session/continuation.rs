@@ -64,7 +64,6 @@ impl Session {
         loop {
             let result = tokio::select! {
                 result = super::operations::readiness(&mut self.sources, &mut self.operations, &keys, wait, self.terminal.as_ref(), &mut self.jobs) => result,
-                _ = self.child_events.recv() => continue,
                 _ = self.interrupt.recv(), if !self.engine.cleaning() => {
                     self.interrupted = true;
                     return Err(Error::cancelled("evaluation cancelled"));
@@ -198,8 +197,7 @@ impl Session {
         }) = &self.pending
         {
             let entry = self.jobs.get(*id)?;
-            entry.job.signal(rustix::process::Signal::STOP)?;
-            entry.job.wait().await?;
+            entry.job.suspend().await?;
             entry.modes = Some(
                 self.terminal
                     .as_ref()

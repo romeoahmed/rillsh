@@ -3,13 +3,13 @@ pub mod callback;
 mod cleanup;
 use crate::{
     Error, Progress,
-    code::{Code, FunctionCode, Instruction, Reference},
+    code::{Code, Constants, FunctionCode, Instruction, Reference},
     host,
     modules::{Key, Request},
     native::{self, Intrinsic},
     operations, pattern,
     scope::{Bindings, Scope},
-    value::{Adt, Closure, Descriptor, Value},
+    value::{Adt, Closure, Descriptor, Record, Value},
 };
 use gc_arena::{Collect, Gc, Mutation, RefLock};
 use std::{
@@ -22,13 +22,13 @@ use std::{
 struct Frame<'gc> {
     #[collect(require_static)]
     code: Rc<Code>,
-    constants: crate::code::Constants<'gc>,
+    constants: Constants<'gc>,
     ip: usize,
     scopes: Vec<Scope<'gc>>,
     stack_base: usize,
     #[collect(require_static)]
     module: Option<(Key, String)>,
-    exports: crate::value::Record<'gc>,
+    exports: Record<'gc>,
     attempt: Option<Attempt<'gc>>,
     plan_base: usize,
     resource_base: usize,
@@ -40,6 +40,23 @@ struct Frame<'gc> {
     producer_base: usize,
 }
 
+impl Frame<'_> {
+    fn continuation_code<const N: usize>(&self, instructions: [Instruction; N]) -> Rc<Code> {
+        // An interrupt can start cleanup before this frame's first instruction.
+        let span = &self.code.instructions[self.ip.saturating_sub(1)].1;
+        Rc::new(Code {
+            source: Rc::clone(&self.code.source),
+            context: None,
+            constants: Vec::new(),
+            layouts: Vec::new(),
+            instructions: instructions
+                .into_iter()
+                .map(|instruction| (instruction, span.clone()))
+                .collect(),
+        })
+    }
+}
+
 #[derive(Clone, Copy, Collect)]
 #[collect(no_drop)]
 struct Attempt<'gc> {
@@ -47,6 +64,8 @@ struct Attempt<'gc> {
     err: Gc<'gc, Descriptor>,
     error: Gc<'gc, Descriptor>,
 }
+
+type ModuleCache<'gc> = HashMap<Key, Gc<'gc, Record<'gc>>>;
 
 #[derive(Collect)]
 #[collect(no_drop)]
@@ -77,7 +96,7 @@ pub struct Vm<'gc> {
     plans: Vec<rill_system::plan::Plan>,
     nominal_names: HashSet<String>,
     pending_nominals: HashSet<String>,
-    modules: Option<Gc<'gc, RefLock<HashMap<Key, Value<'gc>>>>>,
+    modules: Option<Gc<'gc, RefLock<ModuleCache<'gc>>>>,
     #[collect(require_static)]
     pub request: Option<Request>,
     #[collect(require_static)]
@@ -134,22 +153,26 @@ impl<'gc> Vm<'gc> {
         target.next_scope = Rc::clone(&self.next_scope);
     }
 
-    fn modules(&self) -> std::cell::Ref<'_, HashMap<Key, Value<'gc>>> {
+    fn modules(&self) -> std::cell::Ref<'_, ModuleCache<'gc>> {
         self.modules
             .as_ref()
             .expect("initialized module cache")
             .borrow()
     }
+    fn prelude_bindings(&self) -> Option<Bindings<'gc>> {
+        self.modules()
+            .get(&Key::Bundled("std:prelude"))
+            .map(|exports| {
+                Rc::new(
+                    exports
+                        .iter()
+                        .map(|(name, value)| (name.clone(), *value))
+                        .collect(),
+                )
+            })
+    }
     pub fn install_prelude(&mut self) {
-        let Value::Record(exports) = self.modules()[&Key::Bundled("std:prelude")] else {
-            unreachable!("module namespace")
-        };
-        self.globals = Some(Rc::new(
-            exports
-                .iter()
-                .map(|(name, value)| (name.clone(), *value))
-                .collect(),
-        ));
+        self.globals = Some(self.prelude_bindings().expect("initialized prelude"));
     }
     pub const fn active(&self) -> bool {
         !self.frames.is_empty()
@@ -158,24 +181,49 @@ impl<'gc> Vm<'gc> {
         self.abort();
         self.modules
             .get_or_insert_with(|| Gc::new(mc, RefLock::new(HashMap::new())));
+        let constants = code.cache(mc);
         self.frames.push(Frame {
-            constants: code.cache(mc),
             scopes: vec![Scope::with_snapshot(&code.layouts[0], self.globals.clone())],
+            ..self.frame(code, constants)
+        });
+    }
+
+    fn frame(&self, code: Rc<Code>, constants: Constants<'gc>) -> Frame<'gc> {
+        Frame {
             code,
+            constants,
             ip: 0,
-            stack_base: 0,
+            scopes: Vec::new(),
+            stack_base: self.stack.len(),
             module: None,
-            exports: crate::value::Record::new(),
+            exports: Record::new(),
             attempt: None,
             plan_base: self.plans.len(),
             resource_base: self.resources.len(),
             stream_base: self.streams.len(),
+            producer_base: self.producers.len(),
             stream: None,
             work: None,
             finalizer: None,
             owner: self.owner(),
-            producer_base: self.producers.len(),
-        });
+        }
+    }
+    fn retire_tail_caller(&mut self, tail: bool) {
+        if tail {
+            let caller = self.frames.pop().expect("tail caller");
+            self.stack.truncate(caller.stack_base);
+        }
+    }
+    fn continuation<const N: usize>(
+        &mut self,
+        instructions: [Instruction; N],
+        tail: bool,
+    ) -> Frame<'gc> {
+        let caller = self.frames.last().expect("continuation caller");
+        let code = caller.continuation_code(instructions);
+        let constants = caller.constants;
+        self.retire_tail_caller(tail);
+        self.frame(code, constants)
     }
     pub fn abort(&mut self) {
         self.finished_contexts
@@ -212,7 +260,7 @@ impl<'gc> Vm<'gc> {
     pub fn imported(&mut self, key: &Key, name: &str) -> Result<bool, Error> {
         let namespace = self.modules().get(key).copied();
         if let Some(namespace) = namespace {
-            self.scope().insert(name, namespace);
+            self.scope().insert(name, Value::Record(namespace));
             return Ok(true);
         }
         if self.importing(key) {
@@ -237,40 +285,15 @@ impl<'gc> Vm<'gc> {
     }
     pub fn begin_module(&mut self, mc: &Mutation<'gc>, key: Key, name: String, code: Rc<Code>) {
         let bindings = if matches!(key, Key::Bundled(_)) {
-            native::bindings()
+            Some(Rc::new(native::bindings()))
         } else {
-            self.modules()
-                .get(&Key::Bundled("std:prelude"))
-                .map_or_else(HashMap::new, |namespace| {
-                    let Value::Record(fields) = namespace else {
-                        unreachable!("module namespace")
-                    };
-                    fields
-                        .iter()
-                        .map(|(name, value)| (name.clone(), *value))
-                        .collect()
-                })
+            self.prelude_bindings()
         };
+        let constants = code.cache(mc);
         self.frames.push(Frame {
-            constants: code.cache(mc),
-            ip: 0,
-            scopes: vec![Scope::with_snapshot(
-                &code.layouts[0],
-                Some(Rc::new(bindings)),
-            )],
-            code,
-            stack_base: self.stack.len(),
+            scopes: vec![Scope::with_snapshot(&code.layouts[0], bindings)],
             module: Some((key, name)),
-            exports: crate::value::Record::new(),
-            attempt: None,
-            plan_base: self.plans.len(),
-            resource_base: self.resources.len(),
-            stream_base: self.streams.len(),
-            stream: None,
-            work: None,
-            finalizer: None,
-            owner: self.owner(),
-            producer_base: self.producers.len(),
+            ..self.frame(code, constants)
         });
     }
     fn pop(&mut self) -> Value<'gc> {
@@ -358,11 +381,17 @@ impl<'gc> Vm<'gc> {
             Instruction::DriveStream => self.drive_stream(mc, fuel)?,
             Instruction::DriveCleanup => self.drive_cleanup(mc, fuel)?,
             Instruction::Boundary { last } => self.boundary(mc, *last)?,
-            Instruction::BeginPlan
-            | Instruction::BeginStage
-            | Instruction::Argument { .. }
-            | Instruction::Redirect(_)
-            | Instruction::EndPlan => self.plan_instruction(mc, instruction)?,
+            Instruction::BeginPlan => self
+                .plans
+                .push(rill_system::plan::Plan { stages: Vec::new() }),
+            Instruction::BeginStage => self.plan().stages.push(rill_system::plan::Stage::default()),
+            Instruction::Argument { spread } => self.plan_argument(*spread)?,
+            Instruction::Redirect(kind) => self.redirect(*kind)?,
+            Instruction::EndPlan => {
+                let plan = self.plans.pop().expect("completed plan");
+                self.stack
+                    .push(Value::Plan(Gc::new(mc, crate::value::JobPlan(plan))));
+            }
             Instruction::RunPlan => {
                 let argument = self.pop();
                 self.native(mc, Intrinsic::Host("run"), argument, false)?;
@@ -498,7 +527,6 @@ impl<'gc> Vm<'gc> {
             return Ok(());
         }
         if self.finalize_boundary() {
-            self.frames.last_mut().expect("cleanup frame").ip = 0;
             return Ok(());
         }
         let frame = self.frames.last().expect("statement frame");
@@ -511,7 +539,6 @@ impl<'gc> Vm<'gc> {
                     "consume a stream before returning it from a statement",
                 ));
             }
-            let frame = self.frames.last().expect("statement frame");
             Value::persistent_all(
                 std::iter::once(result).chain(
                     frame
@@ -532,62 +559,33 @@ impl<'gc> Vm<'gc> {
                 Vec::new(),
                 keys,
                 crate::stream::producer::Reason::Closed,
-                cleanup::After::Boundary,
-                None,
+                Ok(cleanup::After::Boundary),
             );
         }
         Ok(())
     }
-    fn plan_instruction(
-        &mut self,
-        mc: &Mutation<'gc>,
-        instruction: &Instruction,
-    ) -> Result<(), Error> {
-        use rill_system::plan::{Plan, Stage};
-        match instruction {
-            Instruction::BeginPlan => self.plans.push(Plan { stages: Vec::new() }),
-            Instruction::BeginStage => self
-                .plans
-                .last_mut()
-                .expect("active plan")
-                .stages
-                .push(Stage::default()),
-            Instruction::Argument { spread } => {
-                let value = self.pop();
-                let plan = self.plans.last_mut().expect("active plan");
-                let index = plan.stages.len() - 1;
-                let stage = plan.stages.last_mut().expect("active stage");
-                if *spread {
-                    for value in native::items(value)?.as_slice() {
-                        native::plan::argument(stage, *value, index)?;
-                    }
-                } else {
-                    native::plan::argument(stage, value, index)?;
-                }
-            }
-            Instruction::Redirect(kind) => {
-                let value = if *kind == rill_syntax::token::Redirect::ErrorToOutput {
-                    None
-                } else {
-                    Some(self.pop())
-                };
-                let stage = self
-                    .plans
-                    .last_mut()
-                    .expect("active plan")
-                    .stages
-                    .last_mut()
-                    .expect("active stage");
-                stage.redirects.push(native::plan::redirect(*kind, value)?);
-            }
-            Instruction::EndPlan => {
-                let plan = self.plans.pop().expect("completed plan");
-                self.stack
-                    .push(Value::Plan(Gc::new(mc, crate::value::JobPlan(plan))));
-            }
-            _ => unreachable!("plan instruction"),
-        }
+    fn plan(&mut self) -> &mut rill_system::plan::Plan {
+        self.plans.last_mut().expect("active plan")
+    }
+    fn redirect(&mut self, kind: rill_syntax::token::Redirect) -> Result<(), Error> {
+        let redirect = native::plan::redirect(kind, || self.pop())?;
+        let stage = self.plan().stages.last_mut().expect("active stage");
+        stage.redirects.push(redirect);
         Ok(())
+    }
+    fn plan_argument(&mut self, spread: bool) -> Result<(), Error> {
+        let value = self.pop();
+        let plan = self.plan();
+        let stage_index = plan.stages.len() - 1;
+        let stage = plan.stages.last_mut().expect("active stage");
+        if spread {
+            for &item in native::items(value)?.as_slice() {
+                native::plan::argument(stage, item, stage_index)?;
+            }
+            Ok(())
+        } else {
+            native::plan::argument(stage, value, stage_index)
+        }
     }
     fn declare_enum(
         &mut self,
@@ -650,14 +648,14 @@ impl<'gc> Vm<'gc> {
         self.stack.truncate(frame.stack_base);
         self.finished_contexts.extend(frame.code.context);
         if let Some((key, name)) = frame.module {
-            let namespace = Value::Record(crate::heap::record(mc, frame.exports));
+            let namespace = crate::heap::record(mc, frame.exports);
             self.published_modules.push(key.clone());
             self.modules
                 .as_ref()
                 .expect("module cache")
                 .borrow_mut(mc)
                 .insert(key, namespace);
-            self.scope().insert(&name, namespace);
+            self.scope().insert(&name, Value::Record(namespace));
         } else if self.frames.is_empty() {
             if let Some(scope) = frame.scopes.into_iter().next() {
                 scope.publish(&mut self.globals);
@@ -686,82 +684,54 @@ impl<'gc> Vm<'gc> {
         Ok(())
     }
     fn functions(&mut self, mc: &Mutation<'gc>, codes: &[Rc<FunctionCode>]) -> Result<(), Error> {
-        let names: HashSet<_> = codes
+        let closures: indexmap::IndexMap<_, _> = codes
             .iter()
-            .filter_map(|code| code.name.as_deref())
+            .map(|code| {
+                let name = code.name.as_deref().expect("named function declaration");
+                (name, Closure::new(mc, Rc::clone(code)))
+            })
             .collect();
-        let mut functions = HashMap::with_capacity(codes.len());
-        for code in codes {
-            let mut environment = Scope::new(&code.body.layouts[0]);
-            for capture in &code.captures {
-                if !names.contains(capture.name.as_str()) {
-                    environment.slots[capture.slot] = Some(self.load(&capture.source)?);
-                }
-            }
-            let name = code.name.as_deref().expect("named function declaration");
-            functions.insert(
-                name,
-                Value::Function(Gc::new(
-                    mc,
-                    Closure {
-                        arguments: None,
-                        constants: code.body.cache(mc),
-                        code: Rc::clone(code),
-                        parameter: 0,
-                        environment: Gc::new(mc, RefLock::new(environment)),
-                    },
-                )),
-            );
+        // Allocate every peer first, then resolve captures in declaration order.
+        for &closure in closures.values() {
+            self.capture(mc, closure, |name| closures.get(name).copied())?;
         }
-        for value in functions.values() {
-            let Value::Function(closure) = value else {
-                unreachable!("function group")
-            };
-            let mut environment = closure.environment.borrow_mut(mc);
-            for capture in &closure.code.captures {
-                if let Some(value) = functions.get(capture.name.as_str()) {
-                    environment.slots[capture.slot] = Some(*value);
-                }
-            }
-            if let Some(name) = &closure.code.name {
-                environment.insert(name, *value);
-            }
-        }
-        self.scope().extend(functions);
+        self.scope().extend(
+            closures
+                .into_iter()
+                .map(|(name, closure)| (name, Value::Function(closure))),
+        );
         Ok(())
     }
     fn jump(&mut self, target: usize) {
         self.frames.last_mut().expect("active frame").ip = target;
     }
     fn closure(&mut self, mc: &Mutation<'gc>, code: Rc<FunctionCode>) -> Result<(), Error> {
-        let mut captures = Scope::new(&code.body.layouts[0]);
-        for capture in &code.captures {
-            captures.slots[capture.slot] = Some(self.load(&capture.source)?);
+        let closure = Closure::new(mc, code);
+        self.capture(mc, closure, |_| None)?;
+        self.stack.push(Value::Function(closure));
+        Ok(())
+    }
+    fn capture(
+        &self,
+        mc: &Mutation<'gc>,
+        closure: Gc<'gc, Closure<'gc>>,
+        find_peer: impl Fn(&str) -> Option<Gc<'gc, Closure<'gc>>>,
+    ) -> Result<(), Error> {
+        let mut scope = closure.environment.borrow_mut(mc);
+        for capture in &closure.code.captures {
+            let value = match find_peer(&capture.name) {
+                Some(peer) => Value::Function(peer),
+                None => self.load(&capture.source)?,
+            };
+            scope.slots[capture.slot] = Some(value);
         }
-        let environment = Gc::new(mc, RefLock::new(captures));
-        let name = code.name.clone();
-        let function = Value::Function(Gc::new(
-            mc,
-            Closure {
-                arguments: None,
-                constants: code.body.cache(mc),
-                code,
-                parameter: 0,
-                environment,
-            },
-        ));
-        if let Some(name) = name {
-            environment.borrow_mut(mc).insert(&name, function);
+        if let Some(name) = &closure.code.name {
+            scope.insert(name, Value::Function(closure));
         }
-        self.stack.push(function);
         Ok(())
     }
     fn descriptors(&self) -> Result<Attempt<'gc>, Error> {
-        let core = self
-            .modules()
-            .get(&Key::Bundled("std:core"))
-            .copied()
-            .ok_or_else(|| Error::new("ImportError", "std:core must be initialized"))?;
+        let core = self.bundled("std:core")?;
         Ok(Attempt {
             ok: descriptor(core.field("Result")?.field("Ok")?)?,
             err: descriptor(core.field("Result")?.field("Err")?)?,
@@ -993,11 +963,12 @@ impl<'gc> Vm<'gc> {
             }
         })
     }
-    fn process_namespace(&self) -> Result<Value<'gc>, Error> {
+    fn bundled(&self, name: &'static str) -> Result<Value<'gc>, Error> {
         self.modules()
-            .get(&Key::Bundled("std:process"))
+            .get(&Key::Bundled(name))
             .copied()
-            .ok_or_else(|| Error::new("ImportError", "std:process is not initialized"))
+            .map(Value::Record)
+            .ok_or_else(|| Error::new("ImportError", format!("{name} is not initialized")))
     }
     fn report(
         &self,
@@ -1008,7 +979,7 @@ impl<'gc> Vm<'gc> {
         cancelled: bool,
     ) -> Result<Value<'gc>, Error> {
         use rill_system::job::Termination;
-        let process = self.process_namespace()?;
+        let process = self.bundled("std:process")?;
         let rill_system::report::Policy { cutoff, failure } =
             rill_system::report::classify(plan, terminations);
         let stages = plan
@@ -1078,19 +1049,13 @@ impl<'gc> Vm<'gc> {
                     match failure {
                         Some(index) => nominal(
                             mc,
-                            descriptor(
-                                self.modules()[&Key::Bundled("std:core")]
-                                    .field("Option")?
-                                    .field("Some")?,
-                            )?,
+                            descriptor(self.bundled("std:core")?.field("Option")?.field("Some")?)?,
                             [(
                                 "value",
                                 Value::Int(i64::try_from(index).map_err(|_| Error::arithmetic())?),
                             )],
                         ),
-                        None => self.modules()[&Key::Bundled("std:core")]
-                            .field("Option")?
-                            .field("None")?,
+                        None => self.bundled("std:core")?.field("Option")?.field("None")?,
                     },
                 ),
             ],
@@ -1098,8 +1063,8 @@ impl<'gc> Vm<'gc> {
     }
     fn check_report(&self, report: Value<'gc>) -> Result<(), Error> {
         native::report::check(
-            self.process_namespace()?,
-            self.modules()[&Key::Bundled("std:core")],
+            self.bundled("std:process")?,
+            self.bundled("std:core")?,
             report,
         )
     }
@@ -1299,46 +1264,17 @@ impl<'gc> Vm<'gc> {
         Err(error)
     }
     fn start_stream(&mut self, task: Box<crate::stream::Task<'gc>>, tail: bool) {
-        let caller = self.frames.last().expect("stream caller");
-        let constants = caller.constants;
-        let source = Rc::clone(&caller.code.source);
-        let span = caller.code.instructions[caller.ip - 1].1.clone();
-        let base = if tail {
-            let frame = self.frames.pop().expect("tail caller");
-            self.stack.truncate(frame.stack_base);
-            frame.stack_base
-        } else {
-            self.stack.len()
-        };
-        self.frames.push(Frame {
-            constants,
-            code: Rc::new(Code {
-                source,
-                context: None,
-                constants: Vec::new(),
-                layouts: Vec::new(),
-                instructions: vec![
-                    (Instruction::DriveStream, span.clone()),
-                    (Instruction::Call { tail: false }, span.clone()),
-                    (Instruction::Jump(0), span.clone()),
-                    (Instruction::Return, span),
-                ],
-            }),
-            ip: 0,
-            scopes: Vec::new(),
-            stack_base: base,
-            module: None,
-            exports: crate::value::Record::new(),
-            attempt: None,
-            plan_base: self.plans.len(),
-            resource_base: self.resources.len(),
-            stream_base: self.streams.len(),
-            stream: Some(task),
-            work: None,
-            finalizer: None,
-            owner: self.owner(),
-            producer_base: self.producers.len(),
-        });
+        let mut frame = self.continuation(
+            [
+                Instruction::DriveStream,
+                Instruction::Call { tail: false },
+                Instruction::Jump(0),
+                Instruction::Return,
+            ],
+            tail,
+        );
+        frame.stream = Some(task);
+        self.frames.push(frame);
     }
     fn drive_stream(&mut self, mc: &Mutation<'gc>, fuel: &mut usize) -> Result<(), Error> {
         use crate::stream::Step;
@@ -1370,8 +1306,7 @@ impl<'gc> Vm<'gc> {
                         Vec::new(),
                         Vec::new(),
                         crate::stream::producer::Reason::Closed,
-                        cleanup::After::Resume,
-                        None,
+                        Ok(cleanup::After::Resume),
                     );
                 }
             }
@@ -1382,7 +1317,7 @@ impl<'gc> Vm<'gc> {
             }
             Step::Finalize(producers, reason) => {
                 self.jump(2);
-                self.start_cleanup(producers, Vec::new(), reason, cleanup::After::Resume, None);
+                self.start_cleanup(producers, Vec::new(), reason, Ok(cleanup::After::Resume));
             }
             Step::Host(request) => {
                 self.suspend(request);
@@ -1398,54 +1333,16 @@ impl<'gc> Vm<'gc> {
     }
     fn attempt(&mut self, thunk: Value<'gc>, tail: bool) -> Result<(), Error> {
         let descriptors = self.descriptors()?;
-        let caller = self.frames.last().expect("active caller");
-        let constants = caller.constants;
-        let source = Rc::clone(&caller.code.source);
-        let span = caller.code.instructions[caller.ip - 1].1.clone();
-        let base = if tail {
-            let frame = self.frames.pop().expect("tail caller");
-            self.stack.truncate(frame.stack_base);
-            frame.stack_base
-        } else {
-            self.stack.len()
-        };
-        self.frames.push(Frame {
-            constants,
-            code: Rc::new(Code {
-                source,
-                context: None,
-                constants: Vec::new(),
-                layouts: Vec::new(),
-                instructions: vec![
-                    (Instruction::Call { tail: false }, span.clone()),
-                    (Instruction::Return, span),
-                ],
-            }),
-            ip: 0,
-            scopes: Vec::new(),
-            stack_base: base,
-            module: None,
-            exports: crate::value::Record::new(),
-            attempt: Some(descriptors),
-            plan_base: self.plans.len(),
-            resource_base: self.resources.len(),
-            stream_base: self.streams.len(),
-            stream: None,
-            work: None,
-            finalizer: None,
-            owner: self.owner(),
-            producer_base: self.producers.len(),
-        });
+        let mut frame = self.continuation(
+            [Instruction::Call { tail: false }, Instruction::Return],
+            tail,
+        );
+        frame.attempt = Some(descriptors);
+        self.frames.push(frame);
         self.stack.extend([thunk, Value::Unit]);
         Ok(())
     }
-    fn catch_error(&mut self, mc: &Mutation<'gc>, error: &Error) -> bool {
-        let Some(index) = self
-            .error_checkpoint()
-            .filter(|index| self.frames[*index].attempt.is_some())
-        else {
-            return false;
-        };
+    fn catch_error(&mut self, mc: &Mutation<'gc>, index: usize, error: &Error) {
         let frame = self.frames.remove(index);
         self.finished_contexts.extend(
             self.frames
@@ -1464,7 +1361,6 @@ impl<'gc> Vm<'gc> {
         );
         self.stack
             .push(nominal(mc, attempt.err, [("error", value)]));
-        true
     }
     // Source wrappers should point to the visible application. Never replace an
     // existing origin: rethrow and producer cleanup preserve the first failure.
@@ -1540,13 +1436,7 @@ impl<'gc> Vm<'gc> {
             )));
         } else {
             let environment = closure.frame(&bindings);
-            let base = if tail {
-                let old = self.frames.pop().expect("active frame");
-                self.stack.truncate(old.stack_base);
-                old.stack_base
-            } else {
-                self.stack.len()
-            };
+            self.retire_tail_caller(tail);
             if self.frames.len() >= 65_536 {
                 return Err(Error::new(
                     "LimitExceeded",
@@ -1554,22 +1444,8 @@ impl<'gc> Vm<'gc> {
                 ));
             }
             self.frames.push(Frame {
-                constants: closure.constants,
-                code: Rc::clone(&closure.code.body),
-                ip: 0,
                 scopes: vec![environment],
-                stack_base: base,
-                module: None,
-                exports: crate::value::Record::new(),
-                attempt: None,
-                plan_base: self.plans.len(),
-                resource_base: self.resources.len(),
-                stream_base: self.streams.len(),
-                stream: None,
-                work: None,
-                finalizer: None,
-                owner: self.owner(),
-                producer_base: self.producers.len(),
+                ..self.frame(Rc::clone(&closure.code.body), closure.constants)
             });
         }
         Ok(())

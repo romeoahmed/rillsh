@@ -1,4 +1,5 @@
 //! Check syntax without executing input. Only numeric byte-path fixtures are evaluated.
+use rill_syntax::token::{Kind, lex};
 use std::os::unix::ffi::OsStrExt;
 
 fn main() {
@@ -13,24 +14,30 @@ fn main() {
             return;
         };
         let mut end = 0;
-        for token in rill_syntax::token::highlight_tokens(source) {
+        let tokens = rill_syntax::token::highlight_tokens(source);
+        for token in &tokens {
             assert!(end <= token.span.start && token.span.start < token.span.end);
             assert!(source.get(token.span.clone()).is_some());
             end = token.span.end;
         }
         let literal = rill_syntax::completion::path_source(data, false);
-        let tokens = rill_syntax::token::lex(&literal).unwrap();
-        assert_eq!(tokens.len(), 1);
-        assert!(
-            matches!(&tokens[0].kind, rill_syntax::token::Kind::String(text) if text == source)
-        );
+        let literal_tokens = lex(&literal).unwrap();
+        assert_eq!(literal_tokens.len(), 1);
+        assert!(matches!(&literal_tokens[0].kind, Kind::String(text) if text == source));
         for cursor in [0, source.len() / 2, source.len()] {
             if let Some(query) = rill_syntax::completion::query(source, cursor) {
-                let _ = query.local_names(source);
                 assert!(query.span.start <= cursor && cursor <= query.span.end);
-                assert!(source.is_char_boundary(query.span.start));
-                assert!(source.is_char_boundary(query.span.end));
-                assert_eq!(&source[query.span.start..cursor], query.prefix);
+                assert!(source.get(query.span.clone()).is_some());
+                assert_eq!(
+                    source.get(query.span.start..cursor),
+                    Some(query.prefix.as_str())
+                );
+                let names = query.local_names(source);
+                if let Some(root) = query.parents.first() {
+                    assert!(names.is_empty() || names.as_slice() == std::slice::from_ref(root));
+                } else {
+                    assert!(names.iter().all(|name| name.starts_with(&query.prefix)));
+                }
             }
             if let Some(query) = rill_syntax::completion::path_query(source, cursor) {
                 assert!(query.span.start <= cursor && cursor <= query.span.end);
@@ -41,29 +48,24 @@ fn main() {
             Ok(module) => {
                 let formatted = rill_syntax::format::format(source).unwrap();
                 assert_eq!(rill_syntax::format::format(&formatted).unwrap(), formatted);
-                let kinds = |text: &str| {
-                    let mut kinds: Vec<_> = rill_syntax::token::lex(text)
-                        .unwrap()
-                        .into_iter()
-                        .map(|token| token.kind)
-                        .collect();
-                    // Formatting may finish the final line, but interior newlines
-                    // separate statements and must not disappear or multiply.
-                    if !text.is_empty() && !text.ends_with('\n') {
-                        kinds.push(rill_syntax::token::Kind::Newline);
-                    }
-                    kinds
-                };
-                assert_eq!(kinds(source), kinds(&formatted));
+                // Each source line ends with a newline in the formatted output.
+                let final_newline = !source.is_empty() && !source.ends_with('\n');
+                let expected = tokens
+                    .into_iter()
+                    .map(|token| token.kind)
+                    .chain(final_newline.then_some(Kind::Newline));
+                let actual = lex(&formatted).unwrap();
+                assert!(
+                    expected.eq(actual.into_iter().map(|token| token.kind)),
+                    "{formatted:?}"
+                );
                 let mut engine = rill_runtime::Engine::default();
                 // Beginning lowers code; imported files are opened only after stepping.
                 engine.begin(&module).unwrap();
             }
             Err(errors) => {
                 for error in errors {
-                    assert!(error.span.start <= error.span.end);
-                    assert!(source.is_char_boundary(error.span.start));
-                    assert!(source.is_char_boundary(error.span.end));
+                    assert!(source.get(error.span).is_some());
                 }
             }
         }

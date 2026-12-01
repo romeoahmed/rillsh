@@ -36,21 +36,20 @@ impl<'gc> Vm<'gc> {
                     "nested merge callback limit exceeded",
                 ));
             }
-            let mut frame =
-                self.continuation(vec![Instruction::Call { tail: false }, Instruction::Return]);
-            frame.owner = owner.unwrap_or_else(|| self.owner());
-            frame.stack_base = 0;
-            frame.plan_base = 0;
-            frame.resource_base = 0;
-            frame.stream_base = 0;
-            frame.producer_base = 0;
-            state.vm = Some(Box::new(Self {
-                frames: vec![frame],
-                stack: vec![function, argument],
+            let caller = self.frames.last().expect("callback caller");
+            let mut child = Self {
                 modules: self.modules,
                 callback_depth: self.callback_depth + 1,
                 ..Self::with_scope_counter(std::rc::Rc::clone(&self.next_scope))
-            }));
+            };
+            let code =
+                caller.continuation_code([Instruction::Call { tail: false }, Instruction::Return]);
+            child.frames.push(super::Frame {
+                owner: owner.unwrap_or(caller.owner),
+                ..child.frame(code, caller.constants)
+            });
+            child.stack.extend([function, argument]);
+            state.vm = Some(Box::new(child));
         }
         let closing = state.closing;
         let keys = if closing {

@@ -2,12 +2,13 @@
 use rustix::{
     event::{PollFd, PollFlags, poll},
     fs::{Mode, OFlags, open},
-    io::{Errno, read, write},
+    io::{Errno, read},
     pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
     termios::{Winsize, tcsetwinsize},
 };
 use std::{
-    io,
+    fs::File,
+    io::{self, Write},
     os::{fd::OwnedFd, unix::process::CommandExt},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -32,7 +33,7 @@ impl vt100::Callbacks for Replies {
     }
 }
 struct Terminal {
-    master: Option<OwnedFd>,
+    master: Option<File>,
     slave: Option<OwnedFd>,
     child: Child,
     parser: vt100::Parser<Replies>,
@@ -93,7 +94,7 @@ impl Terminal {
             });
         }
         Ok(Self {
-            master: Some(master),
+            master: Some(File::from(master)),
             slave: Some(retained_slave),
             child: command.spawn()?,
             parser: vt100::Parser::new_with_callbacks(
@@ -108,14 +109,13 @@ impl Terminal {
         })
     }
     fn send(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut bytes = bytes;
-        while !bytes.is_empty() {
-            match write(self.master.as_ref().unwrap(), bytes) {
-                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
-                Ok(count) => bytes = &bytes[count..],
-                Err(Errno::INTR) => {}
-                Err(error) => return Err(error.into()),
-            }
+        self.master.as_ref().unwrap().write_all(bytes)
+    }
+    fn receive(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.output.extend_from_slice(bytes);
+        self.parser.process(bytes);
+        for reply in std::mem::take(&mut self.parser.callbacks_mut().0) {
+            self.send(&reply)?;
         }
         Ok(())
     }
@@ -143,11 +143,7 @@ impl Terminal {
                     self.parser.screen().contents(),
                 ));
             }
-            self.output.extend_from_slice(&bytes[..count]);
-            self.parser.process(&bytes[..count]);
-            for reply in std::mem::take(&mut self.parser.callbacks_mut().0) {
-                self.send(&reply)?;
-            }
+            self.receive(&bytes[..count])?;
         }
         if self.initial_prompt_row.is_none()
             && self
@@ -192,14 +188,8 @@ impl Terminal {
                     assert_eq!(self.child.wait()?.code(), Some(code));
                     break;
                 }
-                Ok(count) => {
-                    self.output.extend_from_slice(&bytes[..count]);
-                    self.parser.process(&bytes[..count]);
-                }
+                Ok(count) => self.receive(&bytes[..count])?,
                 Err(error) => return Err(error.into()),
-            }
-            for reply in std::mem::take(&mut self.parser.callbacks_mut().0) {
-                self.send(&reply)?;
             }
         }
         Ok(())
@@ -1532,7 +1522,7 @@ fn explicit_cancel_reports_release_failure_without_cancelling_its_caller() -> io
 #[test]
 fn suspended_output_resumes_without_replaying_its_written_prefix() -> io::Result<()> {
     use std::io::Read;
-    let (reader, writer) = rustix::pipe::pipe()?;
+    let (mut reader, writer) = io::pipe()?;
     let payload = vec![b'x'; 2 * 1024 * 1024];
     let mut terminal = Terminal::configured(|home, command, _| {
         std::fs::write(home.join("payload"), &payload)?;
@@ -1562,9 +1552,7 @@ fn suspended_output_resumes_without_replaying_its_written_prefix() -> io::Result
     })?;
     let output = std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        std::fs::File::from(reader)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes)
+        reader.read_to_end(&mut bytes).map(|_| bytes)
     });
     let row = terminal.parser.screen().cursor_position().0;
     terminal.send(b"fg (jobs ())[0].handle; print \"done\"\r")?;
@@ -1584,7 +1572,7 @@ fn merged_foreground_calls_share_one_terminal_lease() -> io::Result<()> {
 
 #[test]
 fn merged_foreground_handles_share_one_terminal_lease() -> io::Result<()> {
-    read_two_foreground_calls(br#"do { let first = start plan { ^sh -c "kill -STOP $$; printf 'first-ready\\n'; IFS= read -r reply; test \"$reply\" = answer" < /dev/tty }; let second = start plan { ^sh -c "kill -STOP $$; printf 'second-ready\\n'; IFS= read -r reply; test \"$reply\" = answer" < /dev/tty }; attempt { () => wait first }; attempt { () => wait second }; collect (merge [items [first] |> map fg, items [second] |> map fg]); 42 }"#)
+    read_two_foreground_calls(br#"do { let first = start plan { ^sh -c "kill -STOP $$; printf 'first-ready\\n'; IFS= read -r reply; test \"$reply\" = answer" < /dev/tty | ^cat }; let second = start plan { ^sh -c "kill -STOP $$; printf 'second-ready\\n'; IFS= read -r reply; test \"$reply\" = answer" < /dev/tty }; attempt { () => collect (merge [items [first] |> map wait]) }; attempt { () => wait second }; collect (merge [items [first] |> map fg, items [second] |> map fg]); 42 }"#)
 }
 
 fn read_two_foreground_calls(source: &[u8]) -> io::Result<()> {

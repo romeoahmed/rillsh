@@ -2,12 +2,12 @@
 mod support;
 use rill_runtime::{Engine, Progress, value::Value};
 use rill_syntax::parse;
-use support::run as finish;
+use support::run;
 
 #[test]
 fn sharing_does_not_change_equality_or_require_tree_expansion() {
     let mut engine = Engine::default();
-    finish(
+    run(
         &mut engine,
         r"
 fn graph depth leaf =
@@ -23,7 +23,7 @@ let c = graph 80 {x: 1, y: [2, 4]}
     )
     .unwrap();
     assert!(engine.inspect(|value| matches!(value, Value::List(list)
-        if list.as_slice().iter().all(|value| matches!(value, Value::Bool(true))))));
+        if list.as_slice().len() == 3 && list.as_slice().iter().all(|v| matches!(v, Value::Bool(true))))));
 }
 
 #[test]
@@ -37,12 +37,12 @@ fn validation_cannot_be_skipped_by_identity_mismatch_or_record_order() {
         "enum Box {Wrap {value}}; Box.Wrap {value: { x => x }} == null",
     ] {
         assert_eq!(
-            finish(&mut engine, source).unwrap_err().kind,
+            run(&mut engine, source).unwrap_err().kind,
             "TypeError",
             "{source}"
         );
     }
-    finish(
+    run(
         &mut engine,
         r"
 let [_, ..suffix] = [{ x => x }, 1, 2]
@@ -56,7 +56,7 @@ suffix == [1, 2]
 #[test]
 fn nominal_identity_numeric_kind_and_native_bytes_remain_distinct() {
     let mut engine = Engine::standard().unwrap();
-    finish(
+    run(
         &mut engine,
         r#"
 enum A {Case {value}}
@@ -75,7 +75,7 @@ enum B {Case {value}}
     )
     .unwrap();
     assert!(engine.inspect(|value| matches!(value, Value::List(list)
-        if list.as_slice().iter().all(|value| matches!(value, Value::Bool(true))))));
+        if list.as_slice().len() == 8 && list.as_slice().iter().all(|v| matches!(v, Value::Bool(true))))));
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn comparisons_yield_retain_roots_and_cancel_without_publishing() {
         .map(|n| n.to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    finish(
+    run(
         &mut engine,
         &format!("let left = [{values}]; let right = [{values}]"),
     )
@@ -97,11 +97,8 @@ fn comparisons_yield_retain_roots_and_cancel_without_publishing() {
     engine.collect();
     assert!(engine.interrupt().unwrap_err().is_cancelled());
     engine.collect();
-    assert_eq!(
-        finish(&mut engine, "pending").unwrap_err().kind,
-        "NameError"
-    );
-    finish(&mut engine, "left == right").unwrap();
+    assert_eq!(run(&mut engine, "pending").unwrap_err().kind, "NameError");
+    run(&mut engine, "left == right").unwrap();
     assert!(engine.inspect(|value| matches!(value, Value::Bool(true))));
 }
 
@@ -109,7 +106,7 @@ fn comparisons_yield_retain_roots_and_cancel_without_publishing() {
 fn long_byte_values_compare_across_quanta_and_keep_the_original_error_span() {
     let mut engine = Engine::default();
     let text = "x".repeat(128 * 1024);
-    finish(
+    run(
         &mut engine,
         &format!("let make = {{ () => {text:?} + \"!\" }}; let a = make (); let b = make ()"),
     )
@@ -122,8 +119,8 @@ fn long_byte_values_compare_across_quanta_and_keep_the_original_error_span() {
         engine.collect();
     }
     assert!(engine.inspect(|value| matches!(value, Value::Bool(true))));
-    finish(&mut engine, "fn invalid () = [0, { x => x }] == [1, 2]").unwrap();
-    let error = finish(&mut engine, "invalid ()").unwrap_err();
+    run(&mut engine, "fn invalid () = [0, { x => x }] == [1, 2]").unwrap();
+    let error = run(&mut engine, "invalid ()").unwrap_err();
     assert_eq!(error.kind, "TypeError");
     let origin = error.origin.unwrap();
     assert!(origin.text.starts_with("fn invalid"));
@@ -136,23 +133,37 @@ proptest::proptest! {
     ))]
     #[test]
     fn graph_equality_matches_unshared_lists(
-        values in proptest::collection::vec(-100_i64..100, 0..30),
-        depth in 0_usize..8,
-        changed in proptest::prelude::any::<bool>(),
+        values in proptest::collection::vec(-100_i64..100, 0..12),
+        depth in 0..=4_usize,
+        changed: bool,
     ) {
-        let left = format!("{values:?}");
-        let mut right = values;
-        if changed { right.push(101); }
-        let right = format!("{right:?}");
+        let leaf = format!("{values:?}");
+        let mut expanded = if changed {
+            let mut different = values;
+            different.push(101);
+            format!("{different:?}")
+        } else {
+            leaf.clone()
+        };
+        // Only the rightmost leaf can differ. Every branch on the right is a fresh literal.
+        let mut equal_branch = leaf.clone();
+        for _ in 0..depth {
+            expanded = format!("[{equal_branch}, {expanded}]");
+            equal_branch = format!("[{equal_branch}, {equal_branch}]");
+        }
         let source = format!(r"
 fn graph depth leaf = if depth == 0 then leaf else do {{
-  let value = graph (depth - 1) leaf
-  [value, value]
+  let child = graph (depth - 1) leaf
+  [child, child]
 }}
-graph {depth} {left} == graph {depth} {right}
+graph {depth} {leaf} == {expanded}
 ");
         let mut engine = Engine::default();
-        finish(&mut engine, &source).unwrap();
-        proptest::prop_assert!(engine.inspect(|value| matches!(value, Value::Bool(equal) if equal != changed)));
+        run(&mut engine, &source).unwrap();
+        let equal = engine.inspect(|value| match value {
+            Value::Bool(equal) => equal,
+            other => panic!("expected Bool, got {}", other.kind()),
+        });
+        proptest::prop_assert_eq!(equal, !changed);
     }
 }

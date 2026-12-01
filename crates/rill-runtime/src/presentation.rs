@@ -4,8 +4,8 @@ use std::fmt::{self, Write};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-const ROWS: usize = 100;
-const COLUMNS: usize = 8;
+const MAX_ROWS: usize = 100;
+const MAX_COLUMNS: usize = 8;
 
 /// Render materialized Lists and Records as width-limited tables, other values as summaries.
 /// Unit has no output. Abbreviation is for display, not serialization.
@@ -16,55 +16,69 @@ pub fn render(value: Value<'_>, width: usize) -> Option<String> {
             vec!["field".into(), "value".into()],
             fields
                 .iter()
-                .take(ROWS)
+                .take(MAX_ROWS)
                 .map(|(name, value)| vec![escaped(name), cell(*value)])
                 .collect(),
             width,
-            fields.len().saturating_sub(ROWS),
+            fields.len().saturating_sub(MAX_ROWS),
         )),
         Value::List(values) if !values.as_slice().is_empty() => {
             let values = values.as_slice();
-            let (names, field_count) = match &values[0] {
-                Value::Record(first) => {
-                    (first.keys().take(COLUMNS).collect::<Vec<_>>(), first.len())
-                }
-                _ => (Vec::new(), 0),
-            };
-            if !names.is_empty()
-                && values.iter().take(ROWS).all(|value| {
-                    matches!(value, Value::Record(fields) if fields.len() == field_count && names.iter().all(|name| fields.contains_key(*name)))
-                })
-            {
-                let rows = values.iter().take(ROWS).map(|value| {
-                    let Value::Record(fields) = value else {
-                        unreachable!("validated record row")
-                    };
-                    names.iter().map(|name| cell(fields[*name])).collect()
-                }).collect();
-                let mut output = table(
-                    names.iter().map(|name| escaped(name)).collect(),
-                    rows,
-                    width,
-                    values.len().saturating_sub(ROWS),
-                );
-                if field_count > names.len() {
-                    output.push('\n');
-                    output.push_str(&fit("… additional fields omitted", width));
-                }
-                Some(output)
-            } else {
-                Some(table(
-                    vec!["#".into(), "value".into()],
-                    values.iter().take(ROWS).enumerate().map(|(index, value)| {
-                        vec![index.to_string(), cell(*value)]
-                    }).collect(),
-                    width,
-                    values.len().saturating_sub(ROWS),
-                ))
-            }
+            let omitted_rows = values.len().saturating_sub(MAX_ROWS);
+            let visible = &values[..values.len().min(MAX_ROWS)];
+            Some(
+                record_table(visible, width, omitted_rows).unwrap_or_else(|| {
+                    table(
+                        vec!["#".into(), "value".into()],
+                        visible
+                            .iter()
+                            .enumerate()
+                            .map(|(index, value)| vec![index.to_string(), cell(*value)])
+                            .collect(),
+                        width,
+                        omitted_rows,
+                    )
+                }),
+            )
         }
         _ => summary(value),
     }
+}
+
+fn record_table(values: &[Value<'_>], width: usize, omitted_rows: usize) -> Option<String> {
+    let Value::Record(first) = values.first()? else {
+        return None;
+    };
+    if first.is_empty() {
+        return None;
+    }
+    let names: Vec<_> = first.keys().take(MAX_COLUMNS).collect();
+    let rows = values
+        .iter()
+        .map(|value| {
+            let Value::Record(fields) = value else {
+                return None;
+            };
+            if fields.len() != first.len() {
+                return None;
+            }
+            names
+                .iter()
+                .map(|name| fields.get(*name).map(|value| cell(*value)))
+                .collect()
+        })
+        .collect::<Option<_>>()?;
+    let mut output = table(
+        names.iter().map(|name| escaped(name)).collect(),
+        rows,
+        width,
+        omitted_rows,
+    );
+    if first.len() > MAX_COLUMNS {
+        output.push('\n');
+        output.push_str(&fit("… additional fields omitted", width));
+    }
+    Some(output)
 }
 
 /// A bounded structural preview for streamed rows and nested table cells.
@@ -156,52 +170,59 @@ fn escaped(text: &str) -> String {
     output
 }
 
-fn table(headers: Vec<String>, rows: Vec<Vec<String>>, width: usize, omitted: usize) -> String {
+fn table(
+    headers: Vec<String>,
+    rows: Vec<Vec<String>>,
+    width: usize,
+    omitted_rows: usize,
+) -> String {
     let width = width.min(240);
-    let available = width.saturating_sub((headers.len() - 1) * 3);
+    let content_width = width.saturating_sub((headers.len() - 1) * 3);
     let mut widths: Vec<_> = headers
         .iter()
         .enumerate()
         .map(|(index, header)| {
             rows.iter()
                 .map(|row| row[index].width())
-                .chain([header.width()])
-                .max()
-                .unwrap_or(1)
-                .max(1)
+                .fold(header.width().max(1), usize::max)
         })
         .collect();
-    while widths.iter().sum::<usize>() > available {
-        let Some((_, largest)) = widths
+    while widths.iter().sum::<usize>() > content_width {
+        let Some((_, widest)) = widths
             .iter_mut()
             .enumerate()
             .max_by_key(|(_, width)| **width)
         else {
             break;
         };
-        *largest -= 1;
+        *widest -= 1;
     }
-    let line = |row: Vec<String>| {
-        row.into_iter()
-            .zip(&widths)
-            .map(|(text, width)| {
-                let text = fit(&text, *width);
-                format!("{text}{}", " ".repeat(width.saturating_sub(text.width())))
-            })
-            .collect::<Vec<_>>()
-            .join(" │ ")
+    let format_row = |row: Vec<String>| {
+        let mut output = String::new();
+        for (index, (text, &column_width)) in row.into_iter().zip(&widths).enumerate() {
+            let text = fit(&text, column_width);
+            output.push_str(&text);
+            if index + 1 < widths.len() {
+                output.extend(std::iter::repeat_n(
+                    ' ',
+                    column_width.saturating_sub(text.width()),
+                ));
+                output.push_str(" │ ");
+            }
+        }
+        output
     };
     let mut lines = vec![
-        line(headers),
+        format_row(headers),
         widths
             .iter()
             .map(|width| "─".repeat(*width))
             .collect::<Vec<_>>()
             .join("─┼─"),
     ];
-    lines.extend(rows.into_iter().map(line));
-    if omitted != 0 {
-        lines.push(format!("… {omitted} more rows"));
+    lines.extend(rows.into_iter().map(format_row));
+    if omitted_rows != 0 {
+        lines.push(format!("… {omitted_rows} more rows"));
     }
     lines
         .into_iter()

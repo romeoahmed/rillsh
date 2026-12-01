@@ -24,6 +24,7 @@ tree-sitter-language.workspace = true
 cc.workspace = true
 
 [dev-dependencies]
+proptest = { workspace = true, features = ["std"] }
 tree-sitter.workspace = true
 rill-syntax.workspace = true
 

@@ -2,6 +2,7 @@
 use rill_runtime::{Engine, Progress, value::Value};
 use std::fmt::Write;
 fn main() {
+    let interleaved = rill_syntax::parse("interleaved", "let unrelated = [1, 2, 3]").unwrap();
     afl::fuzz!(|data: &[u8]| {
         let mut source = String::from(
             "let fold = rec { loop total xs => match xs of { [] => total, [x, ..tail] => loop (total + x * x) tail } }; fold 0 [",
@@ -16,7 +17,6 @@ fn main() {
         let module = rill_syntax::parse("evaluation-fuzz", &source).unwrap();
         let mut engine = Engine::default();
         engine.begin(&module).unwrap();
-        let interleaved = rill_syntax::parse("interleaved", "let unrelated = [1, 2, 3]").unwrap();
         let mut switches = data.iter().take(8);
         loop {
             match engine.step(16).unwrap() {

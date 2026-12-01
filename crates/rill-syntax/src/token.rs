@@ -322,6 +322,7 @@ fn incomplete(span: Span, message: &str) -> LexError {
 enum Mode {
     Expression,
     Command,
+    Substitution,
 }
 
 fn expression_token(source: &str, start: usize) -> Result<(Option<Kind>, usize), LexError> {
@@ -397,13 +398,8 @@ fn command_token(source: &str, start: usize) -> Result<(Option<Kind>, usize), Le
         Command::OpenBrace => Kind::OpenBrace,
         Command::CloseBrace => Kind::CloseBrace,
         Command::Quote => return quoted(source, start),
-        Command::Substitute | Command::Spread => {
-            if token == Command::Spread {
-                Kind::Spread
-            } else {
-                Kind::Substitute
-            }
-        }
+        Command::Substitute => Kind::Substitute,
+        Command::Spread => Kind::Spread,
         Command::Input => Kind::Redirect(Redirect::Input),
         Command::Output => Kind::Redirect(Redirect::Output),
         Command::Append => Kind::Redirect(Redirect::Append),
@@ -445,11 +441,10 @@ fn lex_into(source: &str, tokens: &mut Vec<Token>) -> Result<(), LexError> {
     let mut mode = Mode::Expression;
     let mut contexts: Vec<(Kind, Mode)> = Vec::new();
     let mut separated = false;
-    let mut substitution = false;
     while position < source.len() {
         let start = position;
         let (kind, end) = match mode {
-            Mode::Expression => expression_token(source, start)?,
+            Mode::Expression | Mode::Substitution => expression_token(source, start)?,
             Mode::Command => {
                 if source[start..].starts_with('#') && separated {
                     position += source[start..].find('\n').unwrap_or(source.len() - start);
@@ -463,11 +458,7 @@ fn lex_into(source: &str, tokens: &mut Vec<Token>) -> Result<(), LexError> {
             separated = true;
             continue;
         };
-        if matches!(kind, Kind::Substitute | Kind::Spread) {
-            substitution = true;
-        }
-        if substitution && !matches!(kind, Kind::Substitute | Kind::Spread) {
-            substitution = false;
+        if matches!(mode, Mode::Substitution) {
             if !matches!(kind, Kind::OpenParen | Kind::Name(_)) || separated {
                 return Err(invalid(
                     start..position,
@@ -502,9 +493,8 @@ fn lex_into(source: &str, tokens: &mut Vec<Token>) -> Result<(), LexError> {
                 mode = parent;
             }
             Kind::Command => mode = Mode::Command,
-            Kind::Substitute | Kind::Spread | Kind::Newline | Kind::Semicolon => {
-                mode = Mode::Expression;
-            }
+            Kind::Substitute | Kind::Spread => mode = Mode::Substitution,
+            Kind::Newline | Kind::Semicolon => mode = Mode::Expression,
             _ => {}
         }
         tokens.push(Token {
@@ -514,7 +504,7 @@ fn lex_into(source: &str, tokens: &mut Vec<Token>) -> Result<(), LexError> {
         });
         separated = false;
     }
-    if substitution {
+    if matches!(mode, Mode::Substitution) {
         return Err(incomplete(position..position, "unfinished substitution"));
     }
     Ok(())

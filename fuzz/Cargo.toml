@@ -7,7 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
-afl = "0.18"
+afl = "0.19"
 serde_json = "1"
 rill-syntax = { path = "../crates/rill-syntax" }
 rill-runtime = { path = "../crates/rill-runtime" }

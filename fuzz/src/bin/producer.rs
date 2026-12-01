@@ -10,6 +10,7 @@ fn main() {
         let count = i64::from(data.first().copied().unwrap_or(0) % 32);
         let demand = i64::from(data.get(1).copied().unwrap_or(0) % 32);
         let fail_at = data.get(2).map_or(-1, |byte| i64::from(byte % 32));
+        let fuel = data.get(3).map_or(16, |byte| usize::from(byte % 32) + 1);
         let failed = (0..=count).contains(&fail_at) && fail_at < demand;
         let consumed = if failed { fail_at } else { count.min(demand) };
         let source = format!(
@@ -27,7 +28,7 @@ fn main() {
         let mut engine = Engine::standard().unwrap();
         engine.begin(&module).unwrap();
         let mut events = Vec::new();
-        let result = rill_fuzz::drive(&mut engine, 16, |request| {
+        let result = rill_fuzz::drive(&mut engine, fuel, |request| {
             let Request::Write(bytes) = request else {
                 panic!("unexpected effect {request:?}")
             };

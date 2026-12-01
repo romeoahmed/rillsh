@@ -45,16 +45,17 @@ descriptor numbers or a particular number of VM steps.
 
 ## Properties and diagnostics
 
-Generate small valid inputs with Proptest strategies. An independent model makes
-a property more informative: compare stable-sort results with the expected key and
-input order, or compare a shared Rill graph with an independently expanded Rust tree.
-Include explicit empty, boundary and invalid cases. Keep minimized inputs with their
-tests. For a fixed bug, assert the expected behavior for the failing input so that
-the regression still runs if the generator changes.
+Generate small valid inputs with Proptest strategies. Compare a shared Rill graph
+with a list literal expanded by Rust, or compare a chunked decoder with a slice split
+over the concatenated input. Include explicit empty, boundary and invalid cases.
+Commit Proptest regression seeds so CI replays them. For a fixed bug, keep a test
+with the minimized input and its expected result so it survives changes to the generator.
 
 Use structured errors when kind, span or exit status is the contract. Use reviewed
 Insta snapshots when the wording and layout matter, including Unicode columns,
-original source locations and secondary cleanup errors.
+original source locations, secondary cleanup errors and table layout. Review a changed
+snapshot alongside its input with `cargo insta review`. Insta normalizes the final
+newline, so use an exact byte or string assertion when line endings are significant.
 
 Assert on the PTY screen and cursor for editing behavior. Accept a completion or
 history match, observe the buffer, then submit it as a separate action. Run filename

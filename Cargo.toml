@@ -23,7 +23,7 @@ logos = "0.16"
 nu-ansi-term = "0.50"
 num-traits = "0.2"
 proptest = { version = "1", default-features = false }
-reedline = { version = "0.53", default-features = false }
+reedline = "0.53"
 rill-editor = { path = "crates/rill-editor" }
 rill-runtime = { path = "crates/rill-runtime" }
 rill-syntax = { path = "crates/rill-syntax" }
